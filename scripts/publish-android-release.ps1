@@ -10,6 +10,20 @@ function Get-ReleaseAssets([long]$ReleaseId) {
     foreach ($entry in $entries) { $entry | ConvertFrom-Json }
 }
 
+function Find-ReleaseByTag([string]$Tag, [int]$Attempts = 1) {
+    for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+        $entries = gh api --paginate "repos/$repository/releases?per_page=100" --jq '.[] | {id, tag_name, draft, target_commitish}'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not check for an existing release draft.' }
+        $matches = @($entries | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.tag_name -eq $Tag })
+        if ($matches.Count -gt 0) { return $matches[0] }
+        if ($attempt -lt $Attempts) {
+            Write-Host "Waiting for GitHub to list release $Tag (attempt $attempt of $Attempts)."
+            Start-Sleep -Seconds 2
+        }
+    }
+    return $null
+}
+
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     $version = Select-String -LiteralPath pubspec.yaml -Pattern '^version: (\d+\.\d+\.\d+)\+([1-9]\d*)$'
@@ -105,16 +119,13 @@ try {
     }
 
     # Keep the update private until every required asset has been uploaded and verified.
-    $releaseEntries = gh api --paginate "repos/$repository/releases?per_page=100" --jq '.[] | {id, tag_name, draft, target_commitish}'
-    if ($LASTEXITCODE -ne 0) { throw 'Could not check for an existing release draft.' }
-    $release = $releaseEntries | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.tag_name -eq $tag }
+    $release = Find-ReleaseByTag $tag
     if ($release -and !$release.draft) { throw "Release $tag has already been published." }
     if (!$release) {
-        $created = gh release create $tag --repo $repository --target $commit --draft --title "Promoter UDI $versionName" --notes $Notes
+        gh release create $tag --repo $repository --target $commit --draft --title "Promoter UDI $versionName" --notes $Notes
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the GitHub release draft. Rerun to resume.' }
-        $releaseEntries = gh api --paginate "repos/$repository/releases?per_page=100" --jq '.[] | {id, tag_name, draft, target_commitish}'
-        if ($LASTEXITCODE -ne 0) { throw 'Could not locate the new release draft. Rerun to resume.' }
-        $release = $releaseEntries | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.tag_name -eq $tag }
+        # GitHub can briefly omit a newly created draft from the release listing.
+        $release = Find-ReleaseByTag $tag 10
     }
     if (!$release -or !$release.draft) { throw "Could not locate draft release $tag." }
 
