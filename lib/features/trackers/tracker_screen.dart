@@ -59,22 +59,19 @@ class _TrackerScreenState extends State<TrackerScreen> {
   bool get travel => tracker == 'travel';
   bool get allYear => travel ? travelFullYear : visibilityFullYear;
   bool get isAsm => role == 'ASM';
-  bool get canSeeStoreAndVisitTabs =>
-      const {
-        'PROMOTER_MANAGER',
-        'INVENTORY_MANAGER',
-        'ASM',
-        'HO',
-        'BRAND_MANAGER',
-        'ADMIN',
-        'SUPER_ADMIN',
-      }.contains(role);
+  bool get canSeeStoreAndVisitTabs => const {
+    'PROMOTER_MANAGER',
+    'INVENTORY_MANAGER',
+    'ASM',
+    'HO',
+    'BRAND_MANAGER',
+    'ADMIN',
+    'SUPER_ADMIN',
+  }.contains(role);
   bool get canEditTravel =>
       isAsm || const {'HO', 'ADMIN', 'SUPER_ADMIN'}.contains(role);
-  bool get canEditVisibility =>
-      canEditTravel || role == 'BRAND_MANAGER';
-  bool get canEditCurrentTracker =>
-      travel ? canEditTravel : canEditVisibility;
+  bool get canEditVisibility => canEditTravel || role == 'BRAND_MANAGER';
+  bool get canEditCurrentTracker => travel ? canEditTravel : canEditVisibility;
   List<String> get statuses =>
       travel
           ? ['Planned', 'Completed', 'Cancelled']
@@ -308,30 +305,33 @@ class _TrackerScreenState extends State<TrackerScreen> {
     if (row != null && !canEditCurrentTracker) {
       await showDialog<void>(
         context: context,
-        builder: (context) => AlertDialog(
-          title: Text(travel ? '${row['purpose']}' : '${row['store']}'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Dates: ${_dateRange(row)}'),
-              Text('Status: ${row['status']}'),
-              Text('ASM: ${row['asmName']}'),
-              Text('City: ${row['city']}'),
-              if (!travel) ...[
-                Text('Brand: ${row['brand']}'),
-                Text('Channel: ${row['channel'] ?? '—'}'),
-                Text('Visibility: ${row['displayType']}'),
-                Text('Location: ${row['location'] ?? '—'}'),
-              ] else if ((row['purpose'] as String?)?.isNotEmpty == true)
-                Text('Purpose: ${row['purpose']}'),
-            ],
-          ),
-          actions: [TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
-          )],
-        ),
+        builder:
+            (context) => AlertDialog(
+              title: Text(travel ? '${row['purpose']}' : '${row['store']}'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Dates: ${_dateRange(row)}'),
+                  Text('Status: ${row['status']}'),
+                  Text('ASM: ${row['asmName']}'),
+                  Text('City: ${row['city']}'),
+                  if (!travel) ...[
+                    Text('Brand: ${row['brand']}'),
+                    Text('Channel: ${row['channel'] ?? '—'}'),
+                    Text('Visibility: ${row['displayType']}'),
+                    Text('Location: ${row['location'] ?? '—'}'),
+                  ] else if ((row['purpose'] as String?)?.isNotEmpty == true)
+                    Text('Purpose: ${row['purpose']}'),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Close'),
+                ),
+              ],
+            ),
       );
       return;
     }
@@ -812,9 +812,10 @@ class _TrackerScreenState extends State<TrackerScreen> {
     return TrackerEmptyCard(
       travel: travel,
       message: message,
-      action: !travel && canEditVisibility
-          ? addVisibilityButton(outlined: true)
-          : null,
+      action:
+          !travel && canEditVisibility
+              ? addVisibilityButton(outlined: true)
+              : null,
       secondaryAction:
           !allYear && rows.isNotEmpty && !hasSearch
               ? TextButton(
@@ -1292,6 +1293,7 @@ class _ActivityDialogState extends State<_ActivityDialog> {
       await widget.api.saveTracker(widget.tracker, {
         ...draft,
         'createOutlet': !travel,
+        'zoneLinkedCity': true,
       }, photo);
       if (mounted) Navigator.pop(context, true);
     } catch (_) {
@@ -1309,13 +1311,14 @@ class _ActivityDialogState extends State<_ActivityDialog> {
   Widget build(BuildContext context) {
     final people = widget.data['people'] as List? ?? [];
     final stores = (masters['stores'] as List? ?? []);
-    final locationRows = travel ? (widget.data['rows'] as List? ?? []) : stores;
-    final existingCities =
-        locationRows
-            .map((row) => row['city']?.toString() ?? '')
-            .where((city) => city.isNotEmpty)
-            .toSet()
-            .toList();
+    final existingCities = <String, List<String>>{};
+    for (final row in widget.data['rows'] as List? ?? []) {
+      final zone = row['zone']?.toString() ?? '';
+      final city = row['city']?.toString() ?? '';
+      if (zone.isNotEmpty && city.isNotEmpty) {
+        existingCities.putIfAbsent(zone, () => []).add(city);
+      }
+    }
     return Scaffold(
       backgroundColor: _canvas,
       appBar: AppBar(
@@ -1397,6 +1400,14 @@ class _ActivityDialogState extends State<_ActivityDialog> {
                 value: draft['city']?.toString() ?? '',
                 existing: existingCities,
                 onChanged: (value) => draft['city'] = value,
+                zone: draft['zone']?.toString() ?? '',
+                onZoneChanged: (value) => draft['zone'] = value,
+                zoneStates: (widget.data['zoneStates'] as Map? ?? {}).map(
+                  (zone, states) => MapEntry(
+                    zone.toString(),
+                    (states as List).cast<String>(),
+                  ),
+                ),
               ),
               const SizedBox(height: 10),
               if (travel) ...[

@@ -352,7 +352,7 @@ class LoackerLoginLayout extends StatelessWidget {
                 child: Center(
                   child: Image.asset(
                     employeeLogin
-                        ? 'assets/branding/udi_employer_logo.png'
+                        ? 'assets/branding/udi_tracker_logo.png'
                         : 'assets/branding/udi_kiosk_logo.png',
                     width: math.min(
                       side
@@ -361,7 +361,7 @@ class LoackerLoginLayout extends StatelessWidget {
                       320,
                     ),
                     fit: BoxFit.contain,
-                    semanticLabel: employeeLogin ? 'UDI Employer' : 'UDI Kiosk',
+                    semanticLabel: employeeLogin ? 'UDI Tracker' : 'UDI Kiosk',
                   ),
                 ),
               ),

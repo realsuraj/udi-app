@@ -59,7 +59,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 child: LoackerLoginLayout(
                   employeeLogin: _role == 'EMPLOYEE',
                   title:
-                      _role == 'EMPLOYEE' ? 'Employee Login' : 'Promoter Login',
+                      _role == 'EMPLOYEE' ? 'TNV Tracker Login' : 'Promoter Login',
                   form: _signInForm(
                     auth.isLoading,
                     error,
@@ -93,7 +93,7 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
           items: const [
             DropdownMenuItem(value: 'PROMOTER', child: Text('Promoter')),
-            DropdownMenuItem(value: 'EMPLOYEE', child: Text('Employee')),
+            DropdownMenuItem(value: 'EMPLOYEE', child: Text('TNV Tracker')),
           ],
           onChanged: loading ? null : (role) => setState(() => _role = role!),
         ),

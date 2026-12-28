@@ -28,6 +28,10 @@ class _Api extends ApiClient {
     final travel = tracker == 'travel';
     final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
     return {
+      'zoneStates': {
+        'WEST01': ['MH', 'GJ'],
+        'NORTH04': ['DL'],
+      },
       'people': [
         {'id': 'asm-1', 'name': 'Test ASM'},
       ],
@@ -151,8 +155,66 @@ void main() {
     expect(find.text('Display details'), findsOneWidget);
     expect(find.text('Save display'), findsOneWidget);
     expect(find.text('Outlet name'), findsOneWidget);
-    expect(find.text('State / UT'), findsOneWidget);
+    expect(find.text('State / UT'), findsNothing);
+    expect(find.text('Zone'), findsOneWidget);
     expect(find.text('City'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('zone and city searches accept suggestions and typed cities', (
+    tester,
+  ) async {
+    await tester.runAsync(IndiaLocations.allCities);
+    final form = GlobalKey<FormState>();
+    var city = '';
+    var zone = '';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Form(
+            key: form,
+            child: IndiaLocationFields(
+              value: '',
+              existing: const {
+                'WEST01': ['Mumbai, Maharashtra'],
+              },
+              onChanged: (value) => city = value,
+              zone: '',
+              onZoneChanged: (value) => zone = value,
+              zoneStates: const {
+                'WEST01': ['MH', 'GJ'],
+                'NORTH04': ['DL'],
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.first, 'west01');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('WEST01'));
+    await tester.pumpAndSettle();
+    expect(zone, 'WEST01');
+    await tester.enterText(fields.last, 'Mumb');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mumbai'));
+    await tester.pumpAndSettle();
+    expect(city, 'Mumbai, Maharashtra');
+    await tester.enterText(fields.last, 'New Township');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Maharashtra'));
+    await tester.pumpAndSettle();
+    expect(city, 'New Township, Maharashtra');
+    expect(form.currentState!.validate(), isTrue);
+    await tester.enterText(fields.first, 'north04');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('NORTH04'));
+    await tester.pumpAndSettle();
+    expect(zone, 'NORTH04');
+    expect(city, isEmpty);
+    await tester.enterText(fields.last, 'Mumb');
+    await tester.pumpAndSettle();
+    expect(find.text('Mumbai'), findsNothing);
   });
 }

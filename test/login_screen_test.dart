@@ -175,15 +175,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('ASM'), findsNothing);
     expect(find.text('Brand Manager'), findsNothing);
-    await tester.tap(find.text('Employee').last);
+    await tester.tap(find.text('TNV Tracker').last);
     await tester.pumpAndSettle();
-    expect(find.text('Employee Login'), findsOneWidget);
+    expect(find.text('TNV Tracker Login'), findsOneWidget);
     expect(
       find.byWidgetPredicate(
         (widget) =>
             widget is Image &&
             widget.image ==
-                const AssetImage('assets/branding/udi_employer_logo.png'),
+                const AssetImage('assets/branding/udi_tracker_logo.png'),
       ),
       findsOneWidget,
     );
