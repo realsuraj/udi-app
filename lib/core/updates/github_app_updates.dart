@@ -8,7 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'apk_patch.dart';
 import 'app_version.dart';
 
-const _repository = 'realsuraj/promoter_app';
+const _repository = 'realsuraj/udi-app';
 const _apkName = 'Promoter-Presence.apk';
 final _sha256 = RegExp(r'^sha256:[a-f0-9]{64}$');
 

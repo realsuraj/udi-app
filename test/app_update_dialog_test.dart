@@ -18,7 +18,7 @@ void main() {
             'name': 'Promoter-Presence.apk',
             'state': 'uploaded',
             'browser_download_url':
-                'https://github.com/realsuraj/promoter_app/'
+                'https://github.com/realsuraj/udi-app/'
                 'releases/download/v0.1.2%2B3/Promoter-Presence.apk',
             'digest': 'sha256:${'a' * 64}',
           },
