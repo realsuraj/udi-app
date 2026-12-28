@@ -158,6 +158,13 @@ class ApiClient {
     );
   }
 
+  Future<void> deleteTracker(String tracker, int serial, int revision) async {
+    await _dio.delete(
+      '/admin/trackers/$tracker/$serial',
+      queryParameters: {'revision': revision},
+    );
+  }
+
   Future<Uint8List> trackerPhoto(String tracker, int serial) async {
     final response = await _dio.get<List<int>>(
       '/admin/trackers/$tracker/$serial/photo',

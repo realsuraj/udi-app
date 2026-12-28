@@ -96,6 +96,24 @@ class TokenStore {
       _storage.write(key: _lastLoginNameKey, value: loginName);
   Future<String?> lastLoginName() => _storage.read(key: _lastLoginNameKey);
 
+  Future<Map<String, dynamic>> trackerPreferences(String user) async {
+    final value = await _storage.read(key: 'tracker_preferences_$user');
+    if (value == null) return {};
+    try {
+      return Map<String, dynamic>.from(jsonDecode(value) as Map);
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> saveTrackerPreferences(
+    String user,
+    Map<String, dynamic> value,
+  ) => _storage.write(
+    key: 'tracker_preferences_$user',
+    value: jsonEncode(value),
+  );
+
   Future<String?> userId() async {
     if (await isOfflineSession()) return _storage.read(key: _offlineUserIdKey);
     return authenticatedUserId();

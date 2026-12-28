@@ -129,7 +129,7 @@ Future<void> _captureScreen(WidgetTester tester, String name) async {
   if (!_capture) return;
   await tester.runAsync(() async {
     await precacheImage(
-      const AssetImage('assets/branding/udi_tracker_logo.png'),
+      const AssetImage(TnvTrackerLogo.asset),
       _boundary.currentContext!,
     );
     for (final image in ['mountains', 'wafers']) {

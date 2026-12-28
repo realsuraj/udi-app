@@ -85,17 +85,6 @@ class TrackerHero extends StatelessWidget {
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      travel
-                          ? 'Manage your travel schedule'
-                          : 'Track and manage store displays',
-                      style: const TextStyle(
-                        color: Color(0xFF565F72),
-                        fontSize: 12,
-                        height: 1.25,
-                      ),
-                    ),
                   ],
                 ),
               ),
@@ -160,33 +149,27 @@ class TrackerStatusTile extends StatelessWidget {
                 ),
               ),
             ),
-            padding: const EdgeInsets.fromLTRB(8, 7, 8, 6),
+            padding: const EdgeInsets.fromLTRB(10, 9, 10, 8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Icon(icon, size: 18, color: color),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        '$count',
-                        style: const TextStyle(
-                          color: loackerPageInk,
-                          fontSize: 20,
-                          height: 1.1,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                  ],
+                Icon(icon, size: 21, color: color),
+                const SizedBox(height: 5),
+                Text(
+                  '$count',
+                  style: const TextStyle(
+                    color: loackerPageInk,
+                    fontSize: 26,
+                    height: 1.1,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
                 const SizedBox(height: 3),
                 Text(
                   label,
                   style: const TextStyle(
                     color: loackerPageInk,
-                    fontSize: 11,
+                    fontSize: 12,
                     fontWeight: FontWeight.w700,
                   ),
                 ),

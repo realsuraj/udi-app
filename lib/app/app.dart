@@ -130,7 +130,13 @@ class _PromoterAppState extends State<PromoterApp> {
         ),
         GoRoute(
           path: '/trackers',
-          builder: (context, state) => const TrackerScreen(),
+          builder:
+              (context, state) => TrackerScreen(
+                onCheckForUpdates:
+                    _updates == null
+                        ? null
+                        : () => _checkForUpdates(manual: true),
+              ),
         ),
         GoRoute(
           path: '/employee',

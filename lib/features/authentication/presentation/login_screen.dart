@@ -59,7 +59,9 @@ class _LoginScreenState extends State<LoginScreen> {
                 child: LoackerLoginLayout(
                   employeeLogin: _role == 'EMPLOYEE',
                   title:
-                      _role == 'EMPLOYEE' ? 'TNV Tracker Login' : 'Promoter Login',
+                      _role == 'EMPLOYEE'
+                          ? 'TNV Tracker Login'
+                          : 'Promoter Login',
                   form: _signInForm(
                     auth.isLoading,
                     error,
@@ -186,33 +188,42 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
         const SizedBox(height: 8),
-        if (_role == 'PROMOTER')
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Flexible(
-                child: TextButton.icon(
-                  style: TextButton.styleFrom(
-                    foregroundColor: loackerRed,
-                    textStyle: const TextStyle(
-                      fontFamily: 'Roboto',
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  onPressed:
-                      loading
-                          ? null
-                          : () => showDialog<void>(
-                            context: context,
-                            builder: (_) => const OfflineAccessDialog(),
+        SizedBox(
+          height: 48,
+          child:
+              _role == 'PROMOTER'
+                  ? Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Flexible(
+                        child: TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: loackerRed,
+                            textStyle: const TextStyle(
+                              fontFamily: 'Roboto',
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                  icon: const KioskIcon('offline', size: 17, color: loackerRed),
-                  label: const Text('Offline Access'),
-                ),
-              ),
-            ],
-          ),
+                          onPressed:
+                              loading
+                                  ? null
+                                  : () => showDialog<void>(
+                                    context: context,
+                                    builder: (_) => const OfflineAccessDialog(),
+                                  ),
+                          icon: const KioskIcon(
+                            'offline',
+                            size: 17,
+                            color: loackerRed,
+                          ),
+                          label: const Text('Offline Access'),
+                        ),
+                      ),
+                    ],
+                  )
+                  : null,
+        ),
       ],
     ),
   );

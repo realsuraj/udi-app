@@ -21,6 +21,22 @@ class UdiEmployerLogo extends StatelessWidget {
   );
 }
 
+class TnvTrackerLogo extends StatelessWidget {
+  const TnvTrackerLogo({super.key, this.width = 160});
+
+  static const asset = 'assets/branding/tnv_tracker_wordmark.png';
+  final double width;
+
+  @override
+  Widget build(BuildContext context) => Image.asset(
+    asset,
+    width: width,
+    height: width / 3,
+    fit: BoxFit.contain,
+    semanticLabel: 'TNV Tracker',
+  );
+}
+
 /// Separate artwork layers keep the brand full bleed at any phone aspect ratio.
 class LoackerLandscape extends StatelessWidget {
   const LoackerLandscape({super.key, this.fit = BoxFit.cover});
@@ -325,50 +341,64 @@ class LoackerLoginLayout extends StatelessWidget {
           form,
         ],
       );
-      Widget header(double height, {bool side = false}) => SizedBox(
-        height: height,
-        child: DecoratedBox(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFFA90615), Color(0xFFE51A24)],
-            ),
-          ),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Positioned(
-                bottom: 0,
-                left: 0,
-                right: 0,
-                height: height * .61,
-                child: const LoackerLandscape(fit: BoxFit.fill),
+      Widget header(double height, {bool side = false}) {
+        final logoWidth = math.min(
+          side
+              ? bounds.maxWidth * .36
+              : math.min(bounds.maxWidth * .76, height * 1.55),
+          320.0,
+        );
+        return SizedBox(
+          height: height,
+          child: DecoratedBox(
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFFA90615), Color(0xFFE51A24)],
               ),
-              Positioned(
-                top: height * (side ? .10 : .035),
-                left: 0,
-                right: 0,
-                child: Center(
-                  child: Image.asset(
-                    employeeLogin
-                        ? 'assets/branding/udi_tracker_logo.png'
-                        : 'assets/branding/udi_kiosk_logo.png',
-                    width: math.min(
-                      side
-                          ? bounds.maxWidth * .36
-                          : math.min(bounds.maxWidth * .76, height * 1.55),
-                      320,
+            ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Positioned(
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  height: height * .61,
+                  child: const LoackerLandscape(fit: BoxFit.fill),
+                ),
+                Positioned(
+                  top: height * (side ? .10 : .035),
+                  left: 0,
+                  right: 0,
+                  child: Center(
+                    child: SizedBox(
+                      width: logoWidth,
+                      height: logoWidth / 3,
+                      child: Center(
+                        // The supplied wordmark has less transparent padding than
+                        // the kiosk image. Match their visible lettering sizes.
+                        child:
+                            employeeLogin
+                                ? TnvTrackerLogo(width: logoWidth * .76)
+                                : Image.asset(
+                                  'assets/branding/udi_kiosk_logo.png',
+                                  width: logoWidth,
+                                  height: logoWidth / 3,
+                                  fit: BoxFit.contain,
+                                  semanticLabel: 'UDI Kiosk',
+                                ),
+                      ),
                     ),
-                    fit: BoxFit.contain,
-                    semanticLabel: employeeLogin ? 'UDI Tracker' : 'UDI Kiosk',
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-      );
+        );
+      }
+
       if (wide) {
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,

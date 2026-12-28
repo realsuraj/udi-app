@@ -2,14 +2,20 @@
 
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/network/api_client.dart';
 import '../../core/security/token_store.dart';
+import '../../core/updates/app_version.dart';
+import '../../core/widgets/kiosk_icon.dart';
+import '../../core/widgets/loacker_brand.dart';
+import '../../core/widgets/loacker_dashboard.dart';
 import '../../core/widgets/loacker_page.dart';
 import '../authentication/presentation/bloc/auth_cubit.dart';
 import 'india_locations.dart';
@@ -36,8 +42,71 @@ String _dateRange(Map<String, dynamic> row) {
       : '${format.format(start)} – ${format.format(end)}';
 }
 
+String _activityError(Object error, String fallback) {
+  if (error is DioException) {
+    final body = error.response?.data;
+    if (body is Map) {
+      final detail = body['detail'] ?? body['message'];
+      if (detail is String && detail.isNotEmpty) return detail;
+    }
+    if (error.response?.statusCode == 409)
+      return 'Activity changed. Refresh and try again.';
+    if (error.response?.statusCode == 403)
+      return 'You do not have permission to change this activity.';
+  }
+  return fallback;
+}
+
+Future<bool> _confirmDeleteActivity(
+  BuildContext context,
+  ApiClient api,
+  String tracker,
+  Map<String, dynamic> row,
+) async {
+  final label = tracker == 'travel' ? 'visit' : 'display';
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder:
+        (context) => AlertDialog(
+          title: Text('Delete $label?'),
+          content: Text('Remove this $label from your schedule and summaries?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+  );
+  if (confirmed != true || !context.mounted) return false;
+  try {
+    await api.deleteTracker(
+      tracker,
+      (row['serial'] as num).toInt(),
+      (row['revision'] as num).toInt(),
+    );
+    return true;
+  } catch (error) {
+    if (context.mounted)
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _activityError(error, 'Could not delete $label. Try again.'),
+          ),
+        ),
+      );
+    return false;
+  }
+}
+
 class TrackerScreen extends StatefulWidget {
-  const TrackerScreen({super.key});
+  const TrackerScreen({super.key, this.onCheckForUpdates});
+
+  final VoidCallback? onCheckForUpdates;
 
   @override
   State<TrackerScreen> createState() => _TrackerScreenState();
@@ -45,10 +114,21 @@ class TrackerScreen extends StatefulWidget {
 
 class _TrackerScreenState extends State<TrackerScreen> {
   final search = TextEditingController();
-  final scheduleHeading = GlobalKey();
   String tracker = 'visibility';
   DateTime month = DateTime(DateTime.now().year, DateTime.now().month);
   String role = '';
+  String loginName = '';
+  String customName = '';
+  int selectedTab = 0;
+  String accountId = '';
+  String defaultZone = '', defaultCity = '';
+  bool notificationsEnabled = true;
+  bool savingPreferences = false;
+  late final Future<AppVersion?> appVersion = AppVersion.installed();
+  Map<String, dynamic>? homeTravel, homeVisibility;
+  bool homeLoading = false;
+  bool homeError = false;
+  int homeRequest = 0;
   String brand = '', city = '', asm = '', status = '';
   bool travelFullYear = false;
   bool visibilityFullYear = false;
@@ -72,6 +152,15 @@ class _TrackerScreenState extends State<TrackerScreen> {
       isAsm || const {'HO', 'ADMIN', 'SUPER_ADMIN'}.contains(role);
   bool get canEditVisibility => canEditTravel || role == 'BRAND_MANAGER';
   bool get canEditCurrentTracker => travel ? canEditTravel : canEditVisibility;
+  bool canEditRow(Map<String, dynamic> row, String target) {
+    if (row['canEdit'] is bool) return row['canEdit'] == true;
+    if (isAsm) return row['asmId'] == accountId;
+    return target == 'travel' ? canEditTravel : canEditVisibility;
+  }
+
+  bool canDeleteRow(Map<String, dynamic> row) =>
+      row['canDelete'] == true ||
+      (row['canDelete'] == null && role == 'SUPER_ADMIN');
   List<String> get statuses =>
       travel
           ? ['Planned', 'Completed', 'Cancelled']
@@ -92,12 +181,54 @@ class _TrackerScreenState extends State<TrackerScreen> {
   }
 
   Future<void> initialize() async {
-    final current = await context.read<TokenStore>().role();
+    final tokens = context.read<TokenStore>();
+    final current = await tokens.role();
+    final name = await tokens.lastLoginName();
+    final owner = await tokens.userId();
+    final preferences =
+        owner == null
+            ? <String, dynamic>{}
+            : await tokens.trackerPreferences(owner);
     if (!mounted) return;
     setState(() {
       role = current;
+      loginName = name ?? '';
+      customName = preferences['displayName']?.toString().trim() ?? '';
+      accountId = owner ?? '';
+      notificationsEnabled = preferences['notifications'] != false;
+      defaultZone = preferences['zone']?.toString() ?? '';
+      defaultCity = preferences['city']?.toString() ?? '';
+      if (!canSeeStoreAndVisitTabs) selectedTab = 2;
     });
-    await load();
+    await Future.wait([load(), loadHome()]);
+  }
+
+  Future<void> loadHome() async {
+    final id = ++homeRequest;
+    setState(() {
+      homeLoading = true;
+      homeError = false;
+    });
+    final api = context.read<ApiClient>();
+    final year = DateTime.now().year;
+    try {
+      final results = await Future.wait([
+        api.tracker('travel', year),
+        api.tracker('visibility', year),
+      ]);
+      if (mounted && id == homeRequest)
+        setState(() {
+          homeTravel = results[0];
+          homeVisibility = results[1];
+          homeLoading = false;
+        });
+    } catch (_) {
+      if (mounted && id == homeRequest)
+        setState(() {
+          homeLoading = false;
+          homeError = true;
+        });
+    }
   }
 
   Future<void> load() async {
@@ -117,14 +248,26 @@ class _TrackerScreenState extends State<TrackerScreen> {
     }
   }
 
-  void changeTracker(String value) {
+  Future<void> changeTracker(String value) async {
     if (tracker == value) return;
     FocusScope.of(context).unfocus();
     setState(() {
       tracker = value;
       brand = city = asm = status = '';
     });
-    load();
+    await load();
+  }
+
+  Future<void> selectTab(int index) async {
+    setState(() => selectedTab = index);
+    if (index == 0 && !homeLoading) await loadHome();
+    if (index != 1 && index != 2) return;
+    final target = index == 1 ? 'travel' : 'visibility';
+    if (tracker != target) {
+      await changeTracker(target);
+    } else if (data == null && error == null) {
+      await load();
+    }
   }
 
   void showFullYear(bool value) => setState(() {
@@ -159,7 +302,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
 
   List<Map<String, dynamic>> get periodRows {
     final end = DateTime(month.year, month.month + 1, 0);
-    final query = travel ? '' : search.text.trim().toLowerCase();
+    final query = search.text.trim().toLowerCase();
     return rows
         .where(
           (row) =>
@@ -170,7 +313,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
               (city.isEmpty || row['city'] == city) &&
               (asm.isEmpty || row['asmName'] == asm) &&
               (query.isEmpty ||
-                  ['store', 'brand', 'city'].any(
+                  ['store', 'brand', 'city', 'purpose'].any(
                     (key) => (row[key]?.toString() ?? '')
                         .toLowerCase()
                         .contains(query),
@@ -181,11 +324,15 @@ class _TrackerScreenState extends State<TrackerScreen> {
 
   int get filterCount =>
       [brand, city, asm].where((value) => value.isNotEmpty).length +
-      (!travel && visibilityFullYear ? 1 : 0);
+      (allYear ? 1 : 0) +
+      (search.text.trim().isEmpty ? 0 : 1);
 
   Future<void> showFilters() async {
     var nextBrand = brand, nextCity = city, nextAsm = asm;
-    var nextFullYear = visibilityFullYear;
+    var nextFullYear = allYear;
+    var nextStatus = status;
+    var nextMonth = month;
+    final nextSearch = TextEditingController(text: search.text);
     Widget field(
       String title,
       String key,
@@ -232,13 +379,83 @@ class _TrackerScreenState extends State<TrackerScreen> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         const Text(
-                          'Filter activities',
+                          'Filters & search',
                           style: TextStyle(
                             fontSize: 22,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
                         const SizedBox(height: 20),
+                        TextField(
+                          controller: nextSearch,
+                          textInputAction: TextInputAction.search,
+                          decoration: InputDecoration(
+                            labelText: 'Search',
+                            hintText: 'Store, brand or city',
+                            prefixIcon: const Icon(Icons.search_rounded),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        if (travel) ...[
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Month'),
+                            subtitle: Text(
+                              DateFormat('MMMM yyyy').format(nextMonth),
+                            ),
+                            trailing: const Icon(Icons.calendar_month_outlined),
+                            onTap: () async {
+                              final picked = await showDatePicker(
+                                context: context,
+                                initialDate: nextMonth,
+                                firstDate: DateTime(1900),
+                                lastDate: DateTime(9999, 12, 31),
+                                helpText: 'Choose schedule month',
+                              );
+                              if (picked != null)
+                                update(
+                                  () =>
+                                      nextMonth = DateTime(
+                                        picked.year,
+                                        picked.month,
+                                      ),
+                                );
+                            },
+                          ),
+                        ],
+                        SwitchListTile(
+                          title: const Text('Show full year'),
+                          contentPadding: EdgeInsets.zero,
+                          value: nextFullYear,
+                          onChanged:
+                              (value) => update(() => nextFullYear = value),
+                        ),
+                        DropdownButtonFormField<String>(
+                          key: ValueKey('filter-status-$nextStatus'),
+                          initialValue: nextStatus,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Status',
+                          ),
+                          items: [
+                            const DropdownMenuItem(
+                              value: '',
+                              child: Text('All statuses'),
+                            ),
+                            ...statuses.map(
+                              (value) => DropdownMenuItem(
+                                value: value,
+                                child: Text(value),
+                              ),
+                            ),
+                          ],
+                          onChanged:
+                              (value) => update(() => nextStatus = value ?? ''),
+                        ),
+                        const SizedBox(height: 12),
                         if (!isAsm) ...[
                           field(
                             'ASMs',
@@ -263,14 +480,6 @@ class _TrackerScreenState extends State<TrackerScreen> {
                           nextCity,
                           (v) => update(() => nextCity = v),
                         ),
-                        if (!travel)
-                          SwitchListTile(
-                            title: const Text('Show full year'),
-                            contentPadding: EdgeInsets.zero,
-                            value: nextFullYear,
-                            onChanged:
-                                (value) => update(() => nextFullYear = value),
-                          ),
                         const SizedBox(height: 20),
                         FilledButton(
                           onPressed: () => Navigator.pop(sheetContext, true),
@@ -281,6 +490,12 @@ class _TrackerScreenState extends State<TrackerScreen> {
                               () => update(() {
                                 nextBrand = nextCity = nextAsm = '';
                                 nextFullYear = false;
+                                nextStatus = '';
+                                nextSearch.clear();
+                                nextMonth = DateTime(
+                                  DateTime.now().year,
+                                  DateTime.now().month,
+                                );
                               }),
                           child: const Text('Reset filters'),
                         ),
@@ -291,23 +506,39 @@ class _TrackerScreenState extends State<TrackerScreen> {
           ),
     );
     if (applied == true && mounted) {
+      final reload = nextMonth.year != month.year;
       setState(() {
         brand = nextBrand;
         city = nextCity;
         asm = nextAsm;
-        if (!travel) visibilityFullYear = nextFullYear;
+        status = nextStatus;
+        search.text = nextSearch.text;
+        month = nextMonth;
+        if (travel) {
+          travelFullYear = nextFullYear;
+        } else {
+          visibilityFullYear = nextFullYear;
+        }
       });
+      if (reload) load();
     }
+    nextSearch.dispose();
   }
 
-  Future<void> open(Map<String, dynamic>? row) async {
-    if (row == null && !canEditCurrentTracker) return;
-    if (row != null && !canEditCurrentTracker) {
+  Future<void> open(
+    Map<String, dynamic>? row, {
+    String? target,
+    Map<String, dynamic>? source,
+  }) async {
+    final selectedTracker = target ?? tracker;
+    final isTrip = selectedTracker == 'travel';
+    if (row == null && !(isTrip ? canEditTravel : canEditVisibility)) return;
+    if (row != null && !canEditRow(row, selectedTracker)) {
       await showDialog<void>(
         context: context,
         builder:
             (context) => AlertDialog(
-              title: Text(travel ? '${row['purpose']}' : '${row['store']}'),
+              title: Text(isTrip ? '${row['purpose']}' : '${row['store']}'),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -316,7 +547,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
                   Text('Status: ${row['status']}'),
                   Text('ASM: ${row['asmName']}'),
                   Text('City: ${row['city']}'),
-                  if (!travel) ...[
+                  if (!isTrip) ...[
                     Text('Brand: ${row['brand']}'),
                     Text('Channel: ${row['channel'] ?? '—'}'),
                     Text('Visibility: ${row['displayType']}'),
@@ -335,20 +566,33 @@ class _TrackerScreenState extends State<TrackerScreen> {
       );
       return;
     }
+    final selectedData = source ?? data;
+    if (selectedData == null) return;
     final result = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder:
             (_) => _ActivityDialog(
               api: context.read<ApiClient>(),
-              tracker: tracker,
+              tracker: selectedTracker,
               role: role,
-              data: data!,
+              data: selectedData,
               row: row,
               month: month,
+              defaultZone: defaultZone,
+              defaultCity: defaultCity,
+              canDelete: row != null && canDeleteRow(row),
             ),
       ),
     );
-    if (result == true && mounted) await load();
+    if (result == true && mounted) await Future.wait([load(), loadHome()]);
+  }
+
+  Future<void> deleteActivity(Map<String, dynamic> row) async {
+    final target = tracker;
+    final api = context.read<ApiClient>();
+    if (!canDeleteRow(row)) return;
+    final deleted = await _confirmDeleteActivity(context, api, target, row);
+    if (deleted && mounted) await Future.wait([load(), loadHome()]);
   }
 
   Widget periodControl() => TrackerPanel(
@@ -458,81 +702,6 @@ class _TrackerScreenState extends State<TrackerScreen> {
     );
   }
 
-  Widget travelControls() => LayoutBuilder(
-    builder: (context, constraints) {
-      final stackFilter =
-          constraints.maxWidth < 325 ||
-          MediaQuery.textScalerOf(context).scale(14) > 17;
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          periodControl(),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: periodToggle(
-                  'Month',
-                  Icons.calendar_month_outlined,
-                  false,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: periodToggle(
-                  'Full year',
-                  Icons.calendar_view_month,
-                  true,
-                ),
-              ),
-              if (!stackFilter) ...[const SizedBox(width: 8), filtersButton()],
-            ],
-          ),
-          if (stackFilter) ...[const SizedBox(height: 4), filtersButton()],
-        ],
-      );
-    },
-  );
-
-  Widget visibilityControls() => Column(
-    children: [
-      Row(
-        children: [
-          Expanded(child: periodControl()),
-          const SizedBox(width: 8),
-          filtersButton(),
-        ],
-      ),
-      const SizedBox(height: 8),
-      TextField(
-        controller: search,
-        onChanged: (_) => setState(() {}),
-        textInputAction: TextInputAction.search,
-        decoration: InputDecoration(
-          hintText: 'Search by store, brand or city',
-          prefixIcon: const Icon(Icons.search_rounded),
-          suffixIcon:
-              search.text.isEmpty
-                  ? null
-                  : IconButton(
-                    tooltip: 'Clear search',
-                    onPressed: () => setState(search.clear),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-          filled: true,
-          fillColor: Colors.white,
-          isDense: true,
-          contentPadding: const EdgeInsets.symmetric(vertical: 11),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: _line),
-          ),
-        ),
-      ),
-    ],
-  );
-
   Widget statusTiles(List<Map<String, dynamic>> period) {
     final displayed = travel ? statuses : statuses.take(3).toList();
     return Row(
@@ -554,9 +723,8 @@ class _TrackerScreenState extends State<TrackerScreen> {
                   travel && state == 'Completed'
                       ? _statusColor('Live')
                       : _statusColor(state),
-              selected: status == state,
-              onTap:
-                  () => setState(() => status = status == state ? '' : state),
+              selected: false,
+              onTap: showFilters,
             ),
           ),
         ],
@@ -615,18 +783,29 @@ class _TrackerScreenState extends State<TrackerScreen> {
               const SizedBox(height: 12),
               Row(
                 children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF0F2F5),
-                      borderRadius: BorderRadius.circular(12),
+                  if (!travel && row['hasPhoto'] == true)
+                    _DisplayPhoto(
+                      key: ValueKey(
+                        'display-photo-${row['serial']}-${row['revision']}',
+                      ),
+                      serial: (row['serial'] as num).toInt(),
+                      title: '${row['store'] ?? 'Display'}',
+                    )
+                  else
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF0F2F5),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        travel
+                            ? Icons.route_outlined
+                            : Icons.storefront_outlined,
+                        color: _ink,
+                      ),
                     ),
-                    child: Icon(
-                      travel ? Icons.route_outlined : Icons.storefront_outlined,
-                      color: _ink,
-                    ),
-                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -650,7 +829,38 @@ class _TrackerScreenState extends State<TrackerScreen> {
                       ],
                     ),
                   ),
-                  const Icon(Icons.chevron_right, color: _muted),
+                  if (canEditRow(row, tracker) || canDeleteRow(row))
+                    PopupMenuButton<String>(
+                      tooltip: 'Activity actions',
+                      onSelected: (action) {
+                        if (action == 'edit') open(row);
+                        if (action == 'delete') deleteActivity(row);
+                      },
+                      itemBuilder:
+                          (_) => [
+                            if (canEditRow(row, tracker))
+                              const PopupMenuItem(
+                                value: 'edit',
+                                child: ListTile(
+                                  leading: Icon(Icons.edit_outlined),
+                                  title: Text('Edit'),
+                                ),
+                              ),
+                            if (canDeleteRow(row))
+                              const PopupMenuItem(
+                                value: 'delete',
+                                child: ListTile(
+                                  leading: Icon(
+                                    Icons.delete_outline,
+                                    color: loackerAccent,
+                                  ),
+                                  title: Text('Delete'),
+                                ),
+                              ),
+                          ],
+                    )
+                  else
+                    const Icon(Icons.chevron_right, color: _muted),
                 ],
               ),
               if (!travel) ...[
@@ -664,12 +874,8 @@ class _TrackerScreenState extends State<TrackerScreen> {
                     _detail(Icons.location_on_outlined, '${row['city']}'),
                     if (!isAsm)
                       _detail(Icons.person_outline, '${row['asmName']}'),
-                    _detail(
-                      row['hasPhoto'] == true
-                          ? Icons.check_circle_outline
-                          : Icons.photo_camera_outlined,
-                      row['hasPhoto'] == true ? 'Photo added' : 'No photo',
-                    ),
+                    if (row['hasPhoto'] != true)
+                      _detail(Icons.photo_camera_outlined, 'No photo'),
                   ],
                 ),
               ],
@@ -689,141 +895,578 @@ class _TrackerScreenState extends State<TrackerScreen> {
     ],
   );
 
-  Widget addVisibilityButton({bool outlined = false}) {
-    const icon = Icon(Icons.add_rounded, size: 19);
-    const label = Text('Add Visibility');
-    final add = data == null ? null : () => open(null);
-    if (outlined) {
-      return OutlinedButton.icon(
-        onPressed: add,
-        icon: icon,
-        label: label,
-        style: OutlinedButton.styleFrom(
-          foregroundColor: loackerAccent,
-          side: const BorderSide(color: loackerAccent),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-        ),
-      );
-    }
-    return FilledButton.icon(
-      onPressed: add,
-      icon: icon,
-      label: label,
-      style: FilledButton.styleFrom(
-        backgroundColor: loackerAccent,
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+  String get roleLabel => switch (role) {
+    'ASM' => 'Area Sales Manager',
+    'HO' => 'HO',
+    'BRAND_MANAGER' => 'Brand Manager',
+    'PROMOTER_MANAGER' => 'Promoter Manager',
+    'INVENTORY_MANAGER' => 'Inventory Manager',
+    'SUPER_ADMIN' => 'Super Admin',
+    'ADMIN' => 'Admin',
+    _ => 'Employee',
+  };
+
+  List<Map<String, dynamic>> homeRows(Map<String, dynamic>? source) =>
+      (source?['rows'] as List? ?? []).cast<Map<String, dynamic>>();
+
+  List<Map<String, dynamic>> get recentVisits {
+    final today = DateUtils.dateOnly(DateTime.now());
+    return homeRows(
+        homeTravel,
+      ).where((row) => !DateTime.parse(row['start']).isAfter(today)).toList()
+      ..sort((a, b) => '${b['start']}'.compareTo('${a['start']}'));
+  }
+
+  List<Map<String, dynamic>> get upcomingVisits {
+    if (!notificationsEnabled) return [];
+    final today = DateUtils.dateOnly(DateTime.now());
+    final nextWeek = today.add(const Duration(days: 7));
+    return homeRows(homeTravel)
+        .where(
+          (row) =>
+              row['status'] == 'Planned' &&
+              !DateTime.parse(row['end']).isBefore(today) &&
+              !DateTime.parse(row['start']).isAfter(nextWeek),
+        )
+        .toList()
+      ..sort((a, b) => '${a['start']}'.compareTo('${b['start']}'));
+  }
+
+  Widget sectionTitle(String label) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Text(
+      label,
+      style: const TextStyle(
+        fontSize: 16,
+        fontWeight: FontWeight.w800,
+        color: _ink,
       ),
+    ),
+  );
+
+  Widget visitRow(Map<String, dynamic> row, {BuildContext? sheetContext}) =>
+      ListTile(
+        dense: true,
+        leading: const Icon(Icons.route_outlined, color: loackerAccent),
+        title: Text(
+          '${row['city'] ?? 'Visit'}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: Text('${_dateRange(row)} · ${row['status']}'),
+        trailing: Icon(
+          canEditRow(row, 'travel') ? Icons.edit_outlined : Icons.chevron_right,
+        ),
+        onTap: () {
+          if (sheetContext != null) Navigator.pop(sheetContext);
+          open(row, target: 'travel', source: homeTravel);
+        },
+      );
+
+  Future<void> showHomeVisits({required bool notifications}) async {
+    final entries = notifications ? upcomingVisits : recentVisits;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder:
+          (context) => SafeArea(
+            child: SizedBox(
+              height: MediaQuery.sizeOf(context).height * .65,
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  sectionTitle(
+                    notifications ? 'Notifications' : 'Recent visits',
+                  ),
+                  if (notifications && !notificationsEnabled)
+                    const Text('In-app reminders are disabled in Settings.')
+                  else if (homeLoading)
+                    const Center(child: CircularProgressIndicator())
+                  else if (homeError && homeTravel == null)
+                    const Text(
+                      'Could not load visits. Refresh Home and try again.',
+                    )
+                  else if (entries.isEmpty)
+                    Text(
+                      notifications
+                          ? 'No planned visits in the next 7 days.'
+                          : 'No recent visits.',
+                    ),
+                  for (final row in entries)
+                    visitRow(row, sheetContext: context),
+                ],
+              ),
+            ),
+          ),
     );
   }
 
-  Widget travelSummary(List<Map<String, dynamic>> period) {
-    final periodName =
-        allYear ? '${month.year}' : DateFormat.MMMM().format(month);
-    final trips = period.length == 1 ? 'trip' : 'trips';
-    return TrackerPanel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          OverflowBar(
-            alignment: MainAxisAlignment.spaceBetween,
-            overflowAlignment: OverflowBarAlignment.start,
-            spacing: 8,
+  Widget homeSummary() {
+    final now = DateTime.now();
+    final first = DateTime(now.year, now.month);
+    final next = DateTime(now.year, now.month + 1);
+    List<Map<String, dynamic>> monthly(Map<String, dynamic>? source) =>
+        homeRows(source)
+            .where(
+              (row) =>
+                  DateTime.parse(row['start']).isBefore(next) &&
+                  !DateTime.parse(row['end']).isBefore(first),
+            )
+            .toList();
+    final visits = monthly(homeTravel);
+    final displays = monthly(homeVisibility);
+    final completed =
+        [
+          ...visits,
+          ...displays,
+        ].where((row) => row['status'] == 'Completed').length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        sectionTitle(DateFormat('MMMM yyyy').format(now)),
+        if (homeLoading && homeTravel == null)
+          const LinearProgressIndicator()
+        else if (homeError && homeTravel == null)
+          LoackerCard(
+            child: TextButton(
+              onPressed: loadHome,
+              child: const Text('Could not load summary. Retry'),
+            ),
+          )
+        else
+          Row(
             children: [
-              Text(
-                '${period.length} $trips in $periodName',
-                style: const TextStyle(
-                  color: _ink,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 15,
-                ),
-              ),
-              TextButton(
-                onPressed: () {
-                  final target = scheduleHeading.currentContext;
-                  if (target != null) {
-                    Scrollable.ensureVisible(
-                      target,
-                      duration: const Duration(milliseconds: 250),
-                      alignment: .14,
-                    );
-                  }
-                },
-                style: TextButton.styleFrom(
-                  foregroundColor: loackerAccent,
-                  backgroundColor: const Color(0xFFFFEEF0),
-                  padding: const EdgeInsets.symmetric(horizontal: 9),
-                  minimumSize: const Size(0, 34),
-                  textStyle: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
+              for (final item in [
+                ('Visits', visits.length, Icons.route_outlined),
+                ('Displays', displays.length, Icons.storefront_outlined),
+                ('Completed', completed, Icons.check_circle_outline),
+              ]) ...[
+                if (item.$1 != 'Visits') const SizedBox(width: 7),
+                Expanded(
+                  child: LoackerCard(
+                    padding: const EdgeInsets.all(10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(item.$3, size: 20, color: loackerAccent),
+                        const SizedBox(height: 5),
+                        Text(
+                          '${item.$2}',
+                          style: const TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.w800,
+                            color: _ink,
+                          ),
+                        ),
+                        Text(
+                          item.$1,
+                          style: const TextStyle(fontSize: 12, color: _muted),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('View Details'),
-                    Icon(Icons.chevron_right, size: 16),
-                  ],
+              ],
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget homePage() => RefreshIndicator(
+    onRefresh: loadHome,
+    child: ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: loackerPagePadding,
+      children: [
+        LoackerCard(
+          padding: const EdgeInsets.all(12),
+          child: LoackerGreeting(
+            name: displayName,
+            compact: true,
+            details: Text(
+              roleLabel,
+              style: const TextStyle(color: _muted, fontSize: 13),
+            ),
+            trailing: IconButton(
+              tooltip: 'Settings',
+              onPressed: () => selectTab(3),
+              icon: const Icon(Icons.settings_outlined, color: loackerAccent),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        homeSummary(),
+        const SizedBox(height: 16),
+        sectionTitle('Recent visits'),
+        LoackerCard(
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: [
+              if (recentVisits.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    homeLoading
+                        ? 'Loading visits…'
+                        : homeError
+                        ? 'Unable to load visits.'
+                        : 'No recent visits',
+                  ),
                 ),
+              for (final row in recentVisits.take(3)) visitRow(row),
+              if (recentVisits.length > 3)
+                TextButton(
+                  onPressed: () => showHomeVisits(notifications: false),
+                  child: const Text('View all visits'),
+                ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Future<void> savePreferences({
+    required bool enabled,
+    required String zone,
+    required String city,
+    String? name,
+  }) async {
+    if (savingPreferences || accountId.isEmpty) return;
+    setState(() => savingPreferences = true);
+    try {
+      await context.read<TokenStore>().saveTrackerPreferences(accountId, {
+        'notifications': enabled,
+        'zone': zone,
+        'city': city,
+        'displayName': name ?? customName,
+      });
+      if (mounted)
+        setState(() {
+          notificationsEnabled = enabled;
+          defaultZone = zone;
+          defaultCity = city;
+          customName = name ?? customName;
+        });
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not save preferences. Try again.'),
+          ),
+        );
+    } finally {
+      if (mounted) setState(() => savingPreferences = false);
+    }
+  }
+
+  String get displayName =>
+      customName.isNotEmpty
+          ? customName
+          : loginName.isNotEmpty
+          ? loginName
+          : 'Employee';
+
+  Future<void> rename() async {
+    final form = GlobalKey<FormState>();
+    var name = displayName;
+    final result = await showDialog<String>(
+      context: context,
+      builder:
+          (dialogContext) => AlertDialog(
+            title: const Text('Rename'),
+            content: Form(
+              key: form,
+              child: TextFormField(
+                initialValue: name,
+                autofocus: true,
+                maxLength: 80,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(labelText: 'Name'),
+                validator:
+                    (value) =>
+                        value == null || value.trim().isEmpty
+                            ? 'Enter a name'
+                            : null,
+                onChanged: (value) => name = value.trim(),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  if (form.currentState!.validate())
+                    Navigator.pop(dialogContext, name);
+                },
+                child: const Text('Save'),
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          statusTiles(period),
-        ],
-      ),
     );
+    if (result != null && mounted)
+      await savePreferences(
+        enabled: notificationsEnabled,
+        zone: defaultZone,
+        city: defaultCity,
+        name: result,
+      );
   }
 
-  Widget resultHeading(int count) => OverflowBar(
-    key: travel ? scheduleHeading : null,
-    alignment: MainAxisAlignment.spaceBetween,
-    overflowAlignment: OverflowBarAlignment.start,
-    spacing: 8,
+  Future<void> editDefaultLocation() async {
+    if (homeTravel == null && data == null) await loadHome();
+    if (!mounted) return;
+    final source = homeTravel ?? homeVisibility ?? data;
+    final zones = (source?['zoneStates'] as Map? ?? {}).map(
+      (zone, states) =>
+          MapEntry(zone.toString(), (states as List).cast<String>()),
+    );
+    if (zones.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Location options unavailable. Refresh and try again.'),
+        ),
+      );
+      return;
+    }
+    var zone = defaultZone, city = defaultCity;
+    final form = GlobalKey<FormState>();
+    final result = await showDialog<bool>(
+      context: context,
+      builder:
+          (dialogContext) => AlertDialog(
+            title: const Text('Default location'),
+            content: SizedBox(
+              width: 420,
+              child: SingleChildScrollView(
+                child: Form(
+                  key: form,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('Used when creating new visits and displays.'),
+                      const SizedBox(height: 12),
+                      IndiaLocationFields(
+                        value: city,
+                        existing: const {},
+                        onChanged: (value) => city = value,
+                        zone: zone,
+                        onZoneChanged: (value) => zone = value,
+                        zoneStates: zones,
+                        compact: true,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  zone = '';
+                  city = '';
+                  Navigator.pop(dialogContext, true);
+                },
+                child: const Text('Clear'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  if (form.currentState!.validate() && city.contains(','))
+                    Navigator.pop(dialogContext, true);
+                },
+                child: const Text('Save'),
+              ),
+            ],
+          ),
+    );
+    if (result == true && mounted)
+      await savePreferences(
+        enabled: notificationsEnabled,
+        zone: zone,
+        city: city,
+      );
+  }
+
+  Widget settingsPage() => ListView(
+    padding: loackerPagePadding,
     children: [
-      Text(
-        travel ? 'Schedule' : 'Visibility ($count)',
-        style: const TextStyle(
-          color: _ink,
-          fontSize: 19,
-          fontWeight: FontWeight.w800,
+      sectionTitle('Preferences'),
+      LoackerCard(
+        padding: EdgeInsets.zero,
+        child: Column(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.badge_outlined, color: loackerAccent),
+              title: const Text('Name'),
+              subtitle: Text(displayName),
+              trailing: const Icon(Icons.edit_outlined, color: loackerAccent),
+              onTap: savingPreferences || accountId.isEmpty ? null : rename,
+            ),
+            const Divider(height: 1),
+            SwitchListTile(
+              secondary: const Icon(
+                Icons.notifications_outlined,
+                color: loackerAccent,
+              ),
+              title: const Text('Activity notifications'),
+              subtitle: const Text('In-app reminders for upcoming visits'),
+              value: notificationsEnabled,
+              onChanged:
+                  savingPreferences || accountId.isEmpty
+                      ? null
+                      : (enabled) => savePreferences(
+                        enabled: enabled,
+                        zone: defaultZone,
+                        city: defaultCity,
+                      ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(
+                Icons.location_on_outlined,
+                color: loackerAccent,
+              ),
+              title: const Text('Default location'),
+              subtitle: Text(
+                defaultCity.isEmpty
+                    ? 'Set zone and city'
+                    : '$defaultZone · $defaultCity',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap:
+                  savingPreferences || accountId.isEmpty
+                      ? null
+                      : editDefaultLocation,
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(
+                Icons.my_location_outlined,
+                color: loackerAccent,
+              ),
+              title: const Text('Location services'),
+              subtitle: const Text('Manage device location settings'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Geolocator.openLocationSettings(),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(
+                Icons.settings_outlined,
+                color: loackerAccent,
+              ),
+              title: const Text('App permissions'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Geolocator.openAppSettings(),
+            ),
+          ],
         ),
       ),
-      if (travel && status.isNotEmpty)
-        TextButton(
-          onPressed: () => setState(() => status = ''),
-          child: const Text('Show all'),
+      const SizedBox(height: 16),
+      sectionTitle('Account'),
+      LoackerCard(
+        padding: EdgeInsets.zero,
+        child: Column(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.badge_outlined, color: loackerAccent),
+              title: const Text('Account role'),
+              subtitle: Text(roleLabel),
+            ),
+            const Divider(height: 1),
+            FutureBuilder<AppVersion?>(
+              future: appVersion,
+              builder:
+                  (context, snapshot) => ListTile(
+                    leading: const Icon(
+                      Icons.info_outline,
+                      color: loackerAccent,
+                    ),
+                    title: const Text('App version'),
+                    subtitle: Text(snapshot.data?.label ?? 'UDI Kiosk'),
+                  ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(
+                Icons.system_update_outlined,
+                color: loackerAccent,
+              ),
+              title: const Text('Check for updates'),
+              subtitle:
+                  widget.onCheckForUpdates == null
+                      ? const Text('Unavailable on this device')
+                      : null,
+              trailing: const Icon(Icons.chevron_right),
+              onTap: widget.onCheckForUpdates,
+            ),
+          ],
         ),
-      if (!travel && canEditVisibility) addVisibilityButton(),
+      ),
+      const SizedBox(height: 12),
+      LoackerCard(
+        padding: EdgeInsets.zero,
+        child: ListTile(
+          leading: const Icon(Icons.logout_rounded, color: loackerAccent),
+          title: const Text('Log out'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => context.read<AuthCubit>().logout(),
+        ),
+      ),
+    ],
+  );
+
+  Widget resultHeading(int count) => Row(
+    children: [
+      Expanded(
+        child: Text(
+          travel ? 'Schedule' : 'Visibility ($count)',
+          style: const TextStyle(
+            color: _ink,
+            fontSize: 19,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      ),
+      IconButton.filledTonal(
+        tooltip:
+            filterCount == 0 && status.isEmpty
+                ? 'Filters and search'
+                : 'Filters applied',
+        onPressed: data == null ? null : showFilters,
+        style: IconButton.styleFrom(
+          foregroundColor: loackerAccent,
+          backgroundColor: loackerBlush,
+        ),
+        icon: Badge(
+          isLabelVisible: filterCount > 0 || status.isNotEmpty,
+          label: Text('${filterCount + (status.isEmpty ? 0 : 1)}'),
+          child: const Icon(Icons.tune_rounded),
+        ),
+      ),
     ],
   );
 
   Widget emptyResults() {
     final filtered = status.isNotEmpty || filterCount > 0;
-    final hasSearch = !travel && search.text.trim().isNotEmpty;
+    final hasSearch = search.text.trim().isNotEmpty;
     final message =
         hasSearch
-            ? 'No displays match your search. Try another store, brand or city.'
+            ? 'No activities match your search. Try another store, brand or city.'
             : filtered
             ? 'Try changing the filters.'
             : travel
             ? 'Add a trip to start your schedule.'
             : 'There are no store displays for the selected period.';
-    return TrackerEmptyCard(
-      travel: travel,
-      message: message,
-      action:
-          !travel && canEditVisibility
-              ? addVisibilityButton(outlined: true)
-              : null,
-      secondaryAction:
-          !allYear && rows.isNotEmpty && !hasSearch
-              ? TextButton(
-                onPressed: () => showFullYear(true),
-                child: Text('View all ${rows.length} this year'),
-              )
-              : null,
-    );
+    return TrackerEmptyCard(travel: travel, message: message);
   }
 
   Widget trackerNavigation() => TrackerPanel(
@@ -832,20 +1475,45 @@ class _TrackerScreenState extends State<TrackerScreen> {
       height: 62,
       backgroundColor: Colors.transparent,
       indicatorColor: loackerBlush,
-      selectedIndex: travel ? 1 : 0,
+      selectedIndex: selectedTab,
       labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-      onDestinationSelected:
-          (index) => changeTracker(index == 0 ? 'visibility' : 'travel'),
+      onDestinationSelected: selectTab,
       destinations: const [
         NavigationDestination(
-          icon: Icon(Icons.storefront_outlined, color: _muted),
-          selectedIcon: Icon(Icons.storefront_rounded, color: loackerAccent),
+          icon: KioskIcon('nav_tracker_home', size: 24, color: _muted),
+          selectedIcon: KioskIcon(
+            'nav_tracker_home',
+            size: 24,
+            color: loackerAccent,
+          ),
+          label: 'Home',
+        ),
+        NavigationDestination(
+          icon: KioskIcon('nav_tracker_visit', size: 24, color: _muted),
+          selectedIcon: KioskIcon(
+            'nav_tracker_visit',
+            size: 24,
+            color: loackerAccent,
+          ),
+          label: 'Visit',
+        ),
+        NavigationDestination(
+          icon: KioskIcon('nav_tracker_store', size: 24, color: _muted),
+          selectedIcon: KioskIcon(
+            'nav_tracker_store',
+            size: 24,
+            color: loackerAccent,
+          ),
           label: 'Store',
         ),
         NavigationDestination(
-          icon: Icon(Icons.route_outlined, color: _muted),
-          selectedIcon: Icon(Icons.route_rounded, color: loackerAccent),
-          label: 'Visit',
+          icon: KioskIcon('nav_tracker_settings', size: 24, color: _muted),
+          selectedIcon: KioskIcon(
+            'nav_tracker_settings',
+            size: 24,
+            color: loackerAccent,
+          ),
+          label: 'Settings',
         ),
       ],
     ),
@@ -858,10 +1526,6 @@ class _TrackerScreenState extends State<TrackerScreen> {
         period
             .where((row) => status.isEmpty || row['status'] == status)
             .toList();
-    final notExecuted =
-        travel
-            ? 0
-            : period.where((row) => row['status'] == 'Not executed').length;
     return Scaffold(
       backgroundColor: _canvas,
       appBar: AppBar(
@@ -878,28 +1542,27 @@ class _TrackerScreenState extends State<TrackerScreen> {
             ),
           ),
         ),
-        title: Text(
-          switch (role) {
-            'ASM' => 'Area Sales Manager',
-            'HO' => 'HO',
-            'BRAND_MANAGER' => 'Brand Manager',
-            _ => 'Employee',
-          },
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
-        ),
+        title: const TnvTrackerLogo(width: 165),
         actions: [
-          IconButton(
-            tooltip: 'Refresh',
-            onPressed: role.isEmpty ? null : load,
-            icon: const Icon(Icons.refresh_rounded),
-          ),
-          IconButton(
-            tooltip: 'Log out',
-            onPressed: () => context.read<AuthCubit>().logout(),
-            icon: const Icon(Icons.logout_rounded),
-          ),
+          if (selectedTab == 0)
+            IconButton(
+              tooltip: 'Notifications',
+              onPressed:
+                  role.isEmpty
+                      ? null
+                      : () => showHomeVisits(notifications: true),
+              icon: Badge(
+                isLabelVisible: upcomingVisits.isNotEmpty,
+                label: Text('${upcomingVisits.length}'),
+                child: const Icon(Icons.notifications_none_rounded),
+              ),
+            ),
+          if (selectedTab == 1 || selectedTab == 2)
+            IconButton(
+              tooltip: 'Refresh',
+              onPressed: role.isEmpty ? null : load,
+              icon: const Icon(Icons.refresh_rounded),
+            ),
         ],
       ),
       body:
@@ -913,102 +1576,102 @@ class _TrackerScreenState extends State<TrackerScreen> {
                   ),
                   child: ColoredBox(
                     color: _canvas,
-                    child: RefreshIndicator(
-                      onRefresh: load,
-                      child: CustomScrollView(
-                        key: PageStorageKey(tracker),
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        keyboardDismissBehavior:
-                            ScrollViewKeyboardDismissBehavior.onDrag,
-                        slivers: [
-                          SliverToBoxAdapter(
-                            child: TrackerHero(travel: travel),
-                          ),
-                          SliverPadding(
-                            padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
-                            sliver: SliverList.list(
-                              children: [
-                                if (!travel && data != null) ...[
-                                  statusTiles(period),
-                                  if (notExecuted > 0 ||
-                                      status == 'Not executed')
-                                    Align(
-                                      alignment: Alignment.centerLeft,
-                                      child: FilterChip(
-                                        label: Text(
-                                          'Not executed ($notExecuted)',
-                                        ),
-                                        selected: status == 'Not executed',
-                                        onSelected:
-                                            (selected) => setState(
-                                              () =>
-                                                  status =
-                                                      selected
-                                                          ? 'Not executed'
-                                                          : '',
-                                            ),
-                                      ),
+                    child:
+                        selectedTab == 0
+                            ? homePage()
+                            : selectedTab == 3
+                            ? settingsPage()
+                            : RefreshIndicator(
+                              onRefresh: load,
+                              child: CustomScrollView(
+                                key: PageStorageKey(tracker),
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                keyboardDismissBehavior:
+                                    ScrollViewKeyboardDismissBehavior.onDrag,
+                                slivers: [
+                                  SliverToBoxAdapter(
+                                    child: TrackerHero(travel: travel),
+                                  ),
+                                  SliverPadding(
+                                    padding: EdgeInsets.fromLTRB(
+                                      12,
+                                      10,
+                                      12,
+                                      canEditCurrentTracker && data != null
+                                          ? 84
+                                          : 14,
                                     ),
-                                  const SizedBox(height: 10),
-                                ],
-                                if (travel)
-                                  travelControls()
-                                else
-                                  visibilityControls(),
-                                const SizedBox(height: 10),
-                                if (error != null)
-                                  TrackerPanel(
-                                    child: Column(
+                                    sliver: SliverList.list(
                                       children: [
-                                        const Icon(
-                                          Icons.cloud_off_outlined,
-                                          size: 33,
-                                          color: _muted,
-                                        ),
-                                        const SizedBox(height: 8),
-                                        const Text(
-                                          'Could not load activities.',
-                                        ),
-                                        TextButton(
-                                          onPressed: load,
-                                          child: const Text('Try again'),
-                                        ),
+                                        if (error != null)
+                                          TrackerPanel(
+                                            child: Column(
+                                              children: [
+                                                const Icon(
+                                                  Icons.cloud_off_outlined,
+                                                  size: 33,
+                                                  color: _muted,
+                                                ),
+                                                const SizedBox(height: 8),
+                                                const Text(
+                                                  'Could not load activities.',
+                                                ),
+                                                TextButton(
+                                                  onPressed: load,
+                                                  child: const Text(
+                                                    'Try again',
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          )
+                                        else if (data == null)
+                                          const Padding(
+                                            padding: EdgeInsets.all(22),
+                                            child: Center(
+                                              child:
+                                                  CircularProgressIndicator(),
+                                            ),
+                                          )
+                                        else ...[
+                                          statusTiles(period),
+                                          const SizedBox(height: 12),
+                                          resultHeading(visible.length),
+                                          const SizedBox(height: 6),
+                                          if (visible.isEmpty)
+                                            emptyResults()
+                                          else
+                                            for (final row in visible)
+                                              Padding(
+                                                padding: const EdgeInsets.only(
+                                                  bottom: 6,
+                                                ),
+                                                child: activityCard(row),
+                                              ),
+                                        ],
                                       ],
                                     ),
-                                  )
-                                else if (data == null)
-                                  const Padding(
-                                    padding: EdgeInsets.all(22),
-                                    child: Center(
-                                      child: CircularProgressIndicator(),
-                                    ),
-                                  )
-                                else ...[
-                                  if (travel) ...[
-                                    travelSummary(period),
-                                    const SizedBox(height: 12),
-                                  ],
-                                  resultHeading(visible.length),
-                                  const SizedBox(height: 6),
-                                  if (visible.isEmpty)
-                                    emptyResults()
-                                  else
-                                    for (final row in visible)
-                                      Padding(
-                                        padding: const EdgeInsets.only(
-                                          bottom: 6,
-                                        ),
-                                        child: activityCard(row),
-                                      ),
+                                  ),
                                 ],
-                              ],
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
                   ),
                 ),
+              ),
+      floatingActionButton:
+          role.isEmpty ||
+                  selectedTab == 0 ||
+                  selectedTab == 3 ||
+                  !canEditCurrentTracker ||
+                  data == null
+              ? null
+              : FloatingActionButton(
+                onPressed: () => open(null),
+                tooltip: travel ? 'Plan a trip' : 'Add visibility',
+                backgroundColor: loackerAccent,
+                foregroundColor: Colors.white,
+                shape: const CircleBorder(),
+                child: const Icon(Icons.add_rounded, size: 30),
               ),
       bottomNavigationBar:
           role.isEmpty || !canSeeStoreAndVisitTabs
@@ -1020,30 +1683,114 @@ class _TrackerScreenState extends State<TrackerScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (travel && canEditTravel && data != null) ...[
-                        FilledButton.icon(
-                          onPressed: () => open(null),
-                          icon: const Icon(Icons.add_rounded, size: 21),
-                          label: const Text('Plan a Trip'),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: loackerAccent,
-                            minimumSize: const Size(0, 45),
-                            textStyle: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 5),
-                      ],
-                      trackerNavigation(),
-                    ],
+                    children: [trackerNavigation()],
                   ),
                 ),
               ),
     );
   }
+}
+
+class _DisplayPhoto extends StatefulWidget {
+  const _DisplayPhoto({super.key, required this.serial, required this.title});
+
+  final int serial;
+  final String title;
+
+  @override
+  State<_DisplayPhoto> createState() => _DisplayPhotoState();
+}
+
+class _DisplayPhotoState extends State<_DisplayPhoto> {
+  late Future<Uint8List> image;
+
+  @override
+  void initState() {
+    super.initState();
+    image = fetch();
+  }
+
+  Future<Uint8List> fetch() =>
+      context.read<ApiClient>().trackerPhoto('visibility', widget.serial);
+
+  void showPhoto(Uint8List bytes) {
+    showDialog<void>(
+      context: context,
+      builder:
+          (context) => Dialog(
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  title: Text(
+                    widget.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: IconButton(
+                    tooltip: 'Close photo',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                  ),
+                ),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(context).height * .65,
+                  ),
+                  child: InteractiveViewer(
+                    child: Image.memory(bytes, fit: BoxFit.contain),
+                  ),
+                ),
+              ],
+            ),
+          ),
+    );
+  }
+
+  Widget unavailable() => IconButton(
+    tooltip: 'Photo unavailable. Retry',
+    padding: EdgeInsets.zero,
+    onPressed: () => setState(() => image = fetch()),
+    icon: const Icon(Icons.broken_image_outlined, size: 20, color: _muted),
+  );
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(12),
+    child: ColoredBox(
+      color: const Color(0xFFF0F2F5),
+      child: SizedBox(
+        height: 44,
+        width: 44,
+        child: FutureBuilder<Uint8List>(
+          future: image,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done)
+              return const Center(
+                child: SizedBox.square(
+                  dimension: 17,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              );
+            if (!snapshot.hasData) return unavailable();
+            final bytes = snapshot.data!;
+            return Tooltip(
+              message: 'View display photo',
+              child: InkWell(
+                onTap: () => showPhoto(bytes),
+                child: Image.memory(
+                  bytes,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => unavailable(),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    ),
+  );
 }
 
 class _ActivityDialog extends StatefulWidget {
@@ -1054,12 +1801,17 @@ class _ActivityDialog extends StatefulWidget {
     required this.data,
     required this.row,
     required this.month,
+    required this.defaultZone,
+    required this.defaultCity,
+    required this.canDelete,
   });
   final ApiClient api;
   final String tracker, role;
   final Map<String, dynamic> data;
   final Map<String, dynamic>? row;
   final DateTime month;
+  final String defaultZone, defaultCity;
+  final bool canDelete;
 
   @override
   State<_ActivityDialog> createState() => _ActivityDialogState();
@@ -1108,6 +1860,14 @@ class _ActivityDialogState extends State<_ActivityDialog> {
                 'yyyy-MM-dd',
               ).format(DateTime(selected.year, selected.month + 1, 0)),
       'status': 'Planned',
+      if (widget.row == null &&
+          widget.defaultZone.isNotEmpty &&
+          (widget.data['zoneStates'] as Map? ?? {}).containsKey(
+            widget.defaultZone,
+          )) ...{
+        'zone': widget.defaultZone,
+        'city': widget.defaultCity,
+      },
       if (people.length == 1) 'asmId': people.first['id'],
       if (people.length == 1) 'asmName': people.first['name'],
       ...?widget.row,
@@ -1125,7 +1885,16 @@ class _ActivityDialogState extends State<_ActivityDialog> {
   Widget field(String key, String title, {int? maxLength}) => TextFormField(
     initialValue: draft[key]?.toString() ?? '',
     maxLength: maxLength,
-    decoration: InputDecoration(labelText: title),
+    decoration: InputDecoration(
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+      counterText: '',
+      labelText: title,
+      prefixIcon: Icon(
+        key == 'purpose' ? Icons.notes_rounded : Icons.person_outline,
+        size: 19,
+      ),
+    ),
     validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null,
     onChanged: (v) => draft[key] = v.trim(),
   );
@@ -1151,7 +1920,19 @@ class _ActivityDialogState extends State<_ActivityDialog> {
           controller: controller,
           focusNode: focusNode,
           maxLength: maxLength,
-          decoration: InputDecoration(labelText: title),
+          decoration: InputDecoration(
+            labelText: title,
+            prefixIcon: Icon(
+              key == 'store' ? Icons.storefront_outlined : Icons.shelves,
+              size: 19,
+            ),
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 4,
+              vertical: 9,
+            ),
+            counterText: '',
+          ),
           validator:
               (value) =>
                   value == null || value.trim().isEmpty ? 'Required' : null,
@@ -1170,7 +1951,11 @@ class _ActivityDialogState extends State<_ActivityDialog> {
     isExpanded: true,
     initialValue:
         items.any((item) => item.value == draft[key]) ? draft[key] : null,
-    decoration: InputDecoration(labelText: title),
+    decoration: InputDecoration(
+      labelText: title,
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+    ),
     items: items,
     validator: (v) => v == null ? 'Required' : null,
     onChanged:
@@ -1275,7 +2060,23 @@ class _ActivityDialogState extends State<_ActivityDialog> {
     );
   }
 
+  Widget dateField(String key, String label, String pattern) => InkWell(
+    onTap: saving ? null : () => date(key),
+    child: InputDecorator(
+      decoration: InputDecoration(
+        labelText: label,
+        floatingLabelBehavior: FloatingLabelBehavior.always,
+        suffixIcon: const Icon(Icons.calendar_today_outlined, size: 18),
+      ),
+      child: Text(
+        DateFormat(pattern).format(DateTime.parse(draft[key])),
+        style: const TextStyle(fontSize: 14, color: _ink),
+      ),
+    ),
+  );
+
   Future<void> save() async {
+    if (saving) return;
     if (!form.currentState!.validate()) return;
     if ((draft['city']?.toString().trim() ?? '').isEmpty) {
       setState(() => error = 'Choose a city.');
@@ -1293,17 +2094,39 @@ class _ActivityDialogState extends State<_ActivityDialog> {
       await widget.api.saveTracker(widget.tracker, {
         ...draft,
         'createOutlet': !travel,
-        'zoneLinkedCity': true,
+        'zoneLinkedCity':
+            widget.row == null ||
+            draft['zone'] != widget.row?['zone'] ||
+            draft['city'] != widget.row?['city'],
       }, photo);
       if (mounted) Navigator.pop(context, true);
-    } catch (_) {
+    } catch (exception) {
       if (mounted) {
         setState(() {
           saving = false;
-          error =
-              'Could not save activity. Check the details and refresh if it was edited elsewhere.';
+          error = _activityError(
+            exception,
+            'Could not save activity. Check the details and refresh if it was edited elsewhere.',
+          );
         });
       }
+    }
+  }
+
+  Future<void> deleteSaved() async {
+    if (saving || !widget.canDelete || widget.row == null) return;
+    setState(() => saving = true);
+    final deleted = await _confirmDeleteActivity(
+      context,
+      widget.api,
+      widget.tracker,
+      widget.row!,
+    );
+    if (!mounted) return;
+    if (deleted) {
+      Navigator.pop(context, true);
+    } else {
+      setState(() => saving = false);
     }
   }
 
@@ -1319,276 +2142,328 @@ class _ActivityDialogState extends State<_ActivityDialog> {
         existingCities.putIfAbsent(zone, () => []).add(city);
       }
     }
-    return Scaffold(
-      backgroundColor: _canvas,
-      appBar: AppBar(
-        title: Text(
-          widget.row == null
-              ? (travel ? 'Plan a trip' : 'Add display')
-              : (travel ? 'Edit trip' : 'Edit display'),
-        ),
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(18, 20, 18, 24),
-        child: Form(
-          key: form,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                travel ? 'Trip details' : 'Display details',
-                style: const TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                travel
-                    ? 'Where are you going and what is the purpose?'
-                    : 'Record the brand, store and type of display.',
-                style: const TextStyle(color: _muted),
-              ),
-              const SizedBox(height: 20),
-              if (!travel) ...[
-                suggestedField(
-                  'store',
-                  'Outlet name',
-                  stores.map((store) => store['name'].toString()),
-                  160,
-                ),
-                const SizedBox(height: 10),
-              ],
-              if (widget.role != 'ASM')
-                choice(
-                  'asmId',
-                  'Name',
-                  [
-                    ...people.map(
-                      (p) => DropdownMenuItem<String>(
-                        value: p['id'],
-                        child: Text(p['name']),
-                      ),
-                    ),
-                    if (canEnterName)
-                      const DropdownMenuItem(
-                        value: '',
-                        child: Text('Enter name'),
-                      ),
-                  ],
-                  changed:
-                      (v) =>
-                          draft['asmName'] =
-                              v == ''
-                                  ? ''
-                                  : people.firstWhere(
-                                    (p) => p['id'] == v,
-                                  )['name'],
-                ),
-              if (canEnterName && draft['asmId'] == '')
-                field('asmName', 'Name', maxLength: 160),
-              if (widget.role == 'ASM')
-                Text(
-                  'Assigned to ${draft['asmName'] ?? 'you'}',
-                  style: const TextStyle(
-                    color: _muted,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              const SizedBox(height: 12),
-              IndiaLocationFields(
-                value: draft['city']?.toString() ?? '',
-                existing: existingCities,
-                onChanged: (value) => draft['city'] = value,
-                zone: draft['zone']?.toString() ?? '',
-                onZoneChanged: (value) => draft['zone'] = value,
-                zoneStates: (widget.data['zoneStates'] as Map? ?? {}).map(
-                  (zone, states) => MapEntry(
-                    zone.toString(),
-                    (states as List).cast<String>(),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              if (travel) ...[
-                field('purpose', 'Purpose of visit', maxLength: 500),
-              ] else ...[
-                choice(
-                  'brand',
-                  'Brand',
-                  options(masters['brands'] as List? ?? []),
-                ),
-                if (canEnterName)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      onPressed: saving ? null : addBrand,
-                      icon: const Icon(Icons.add),
-                      label: const Text('Add brand'),
-                    ),
-                  ),
-                const SizedBox(height: 10),
-                suggestedField('displayType', 'Visibility type', [
-                  'Gondola',
-                  'Window',
-                  'One-way',
-                  'FSU',
-                ], 80),
-              ],
-              const SizedBox(height: 24),
-              const Text(
-                'Schedule & status',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 8),
-              if (travel) ...[
-                ListTile(
-                  title: Text(
-                    'Start · ${DateFormat('d MMM yyyy').format(DateTime.parse(draft['start']))}',
-                  ),
-                  trailing: const Icon(Icons.calendar_today),
-                  onTap: () => date('start'),
-                ),
-                ListTile(
-                  title: Text(
-                    'End · ${DateFormat('d MMM yyyy').format(DateTime.parse(draft['end']))}',
-                  ),
-                  trailing: const Icon(Icons.calendar_today),
-                  onTap: () => date('end'),
-                ),
-              ] else ...[
-                ListTile(
-                  title: Text(
-                    'Start month · ${DateFormat('MMMM yyyy').format(DateTime.parse(draft['start']))}',
-                  ),
-                  trailing: const Icon(Icons.calendar_month),
-                  onTap: () => date('start'),
-                ),
-                DropdownButtonFormField<int>(
-                  key: ValueKey(displayMonths),
-                  initialValue: displayMonths,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Duration'),
-                  items:
-                      ({
-                              ...List.generate(36, (index) => index + 1),
-                              displayMonths,
-                            }.toList()
-                            ..sort())
-                          .map(
-                            (months) => DropdownMenuItem(
-                              value: months,
-                              child: Text(
-                                '$months ${months == 1 ? 'month' : 'months'}',
-                              ),
-                            ),
-                          )
-                          .toList(),
-                  onChanged: (months) {
-                    if (months != null)
-                      setState(
-                        () => setDisplayPeriod(
-                          DateTime.parse(draft['start']),
-                          months,
-                        ),
-                      );
-                  },
-                ),
-                Text(
-                  'Period · ${_dateRange(draft)}',
-                  style: const TextStyle(color: _muted),
-                ),
-              ],
-              choice(
-                'status',
-                'Status',
-                options(
-                  travel
-                      ? ['Planned', 'Completed', 'Cancelled']
-                      : ['Planned', 'Live', 'Completed', 'Not executed'],
-                ),
-              ),
-              if (!travel) ...[
-                const SizedBox(height: 24),
-                const Text(
-                  'Display evidence',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  'Attach a photo of the display for verification.',
-                  style: TextStyle(color: _muted),
-                ),
-                const SizedBox(height: 12),
-                if (photo != null)
-                  Image.memory(photo!, height: 150, fit: BoxFit.contain)
-                else if (existingPhoto != null && draft['removePhoto'] != true)
-                  FutureBuilder<Uint8List>(
-                    future: existingPhoto,
-                    builder:
-                        (context, snapshot) =>
-                            snapshot.hasData
-                                ? Image.memory(snapshot.data!, height: 150)
-                                : const Text('Display photo'),
-                  ),
-                if (photo != null ||
-                    (existingPhoto != null && draft['removePhoto'] != true))
-                  Text(
-                    draft['store']?.toString() ?? '',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                TextButton.icon(
-                  onPressed:
-                      saving
-                          ? null
-                          : () async {
-                            final image = await ImagePicker().pickImage(
-                              source: ImageSource.gallery,
-                              maxWidth: 1600,
-                              imageQuality: 85,
-                            );
-                            if (image == null) return;
-                            final bytes = await image.readAsBytes();
-                            if (mounted)
-                              setState(() {
-                                photo = bytes;
-                                draft['removePhoto'] = false;
-                              });
-                          },
-                  icon: const Icon(Icons.photo),
-                  label: const Text('Choose display photo'),
-                ),
-                if (existingPhoto != null && photo == null)
-                  CheckboxListTile(
-                    value: draft['removePhoto'] == true,
-                    title: const Text('Remove saved photo'),
-                    onChanged:
-                        saving
-                            ? null
-                            : (value) => setState(
-                              () => draft['removePhoto'] = value == true,
-                            ),
-                  ),
-              ],
-              if (error != null)
-                Text(
-                  error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-            ],
+    final theme = Theme.of(context);
+    const line = UnderlineInputBorder(borderSide: BorderSide(color: _line));
+    return Theme(
+      data: theme.copyWith(
+        inputDecorationTheme: const InputDecorationTheme(
+          filled: false,
+          isDense: true,
+          contentPadding: EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+          labelStyle: TextStyle(color: _muted, fontSize: 13),
+          prefixIconConstraints: BoxConstraints(minWidth: 32, minHeight: 36),
+          suffixIconConstraints: BoxConstraints(minWidth: 32, minHeight: 36),
+          border: line,
+          enabledBorder: line,
+          disabledBorder: line,
+          focusedBorder: UnderlineInputBorder(
+            borderSide: BorderSide(color: loackerAccent, width: 1.5),
           ),
         ),
       ),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
-          child: FilledButton.icon(
-            onPressed: saving ? null : save,
-            icon: const Icon(Icons.check),
-            label: Text(
-              saving ? 'Saving…' : (travel ? 'Save trip' : 'Save display'),
+      child: Scaffold(
+        backgroundColor: Colors.white,
+        appBar: AppBar(
+          backgroundColor: Colors.white,
+          foregroundColor: _ink,
+          elevation: 0,
+          scrolledUnderElevation: 0,
+          systemOverlayStyle: SystemUiOverlayStyle.dark,
+          title: Text(
+            widget.row == null
+                ? (travel ? 'Plan a trip' : 'Add display')
+                : (travel ? 'Edit trip' : 'Edit display'),
+          ),
+          actions: [
+            if (widget.canDelete)
+              IconButton(
+                tooltip: 'Delete ${travel ? 'visit' : 'display'}',
+                onPressed: saving ? null : deleteSaved,
+                icon: const Icon(Icons.delete_outline, color: loackerAccent),
+              ),
+          ],
+        ),
+        body: SingleChildScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+          child: Form(
+            key: form,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (!travel) ...[
+                  suggestedField(
+                    'store',
+                    'Outlet name',
+                    stores.map((store) => store['name'].toString()),
+                    160,
+                  ),
+                  const SizedBox(height: 4),
+                ],
+                if (widget.role != 'ASM')
+                  choice(
+                    'asmId',
+                    'Name',
+                    [
+                      ...people.map(
+                        (p) => DropdownMenuItem<String>(
+                          value: p['id'],
+                          child: Text(p['name']),
+                        ),
+                      ),
+                      if (canEnterName)
+                        const DropdownMenuItem(
+                          value: '',
+                          child: Text('Enter name'),
+                        ),
+                    ],
+                    changed:
+                        (v) =>
+                            draft['asmName'] =
+                                v == ''
+                                    ? ''
+                                    : people.firstWhere(
+                                      (p) => p['id'] == v,
+                                    )['name'],
+                  ),
+                if (canEnterName && draft['asmId'] == '')
+                  field('asmName', 'Name', maxLength: 160),
+                if (widget.role == 'ASM')
+                  Text(
+                    'Assigned to ${draft['asmName'] ?? 'you'}',
+                    style: const TextStyle(
+                      color: _muted,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                    ),
+                  ),
+                const SizedBox(height: 4),
+                IndiaLocationFields(
+                  value: draft['city']?.toString() ?? '',
+                  existing: existingCities,
+                  onChanged: (value) => draft['city'] = value,
+                  zone: draft['zone']?.toString() ?? '',
+                  onZoneChanged: (value) => draft['zone'] = value,
+                  zoneStates: (widget.data['zoneStates'] as Map? ?? {}).map(
+                    (zone, states) => MapEntry(
+                      zone.toString(),
+                      (states as List).cast<String>(),
+                    ),
+                  ),
+                  compact: true,
+                  allowUnchangedLocation: widget.row != null,
+                ),
+                const SizedBox(height: 4),
+                if (travel) ...[
+                  field('purpose', 'Purpose of visit', maxLength: 500),
+                ] else ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: choice(
+                          'brand',
+                          'Brand',
+                          options(masters['brands'] as List? ?? []),
+                        ),
+                      ),
+                      if (canEnterName)
+                        IconButton(
+                          tooltip: 'Add brand',
+                          onPressed: saving ? null : addBrand,
+                          icon: const Icon(
+                            Icons.add_circle_outline,
+                            color: loackerAccent,
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  suggestedField('displayType', 'Visibility type', [
+                    'Gondola',
+                    'Window',
+                    'One-way',
+                    'FSU',
+                  ], 80),
+                ],
+                const SizedBox(height: 12),
+                const Text(
+                  'Schedule & status',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 2),
+                if (travel) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: dateField('start', 'Start', 'd MMM yyyy'),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(child: dateField('end', 'End', 'd MMM yyyy')),
+                    ],
+                  ),
+                ] else ...[
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: dateField('start', 'Start month', 'MMM yyyy'),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          key: ValueKey(displayMonths),
+                          initialValue: displayMonths,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Duration',
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 10,
+                            ),
+                          ),
+                          items:
+                              ({
+                                      ...List.generate(
+                                        36,
+                                        (index) => index + 1,
+                                      ),
+                                      displayMonths,
+                                    }.toList()
+                                    ..sort())
+                                  .map(
+                                    (months) => DropdownMenuItem(
+                                      value: months,
+                                      child: Text(
+                                        '$months ${months == 1 ? 'month' : 'months'}',
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                          onChanged: (months) {
+                            if (months != null)
+                              setState(
+                                () => setDisplayPeriod(
+                                  DateTime.parse(draft['start']),
+                                  months,
+                                ),
+                              );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                choice(
+                  'status',
+                  'Status',
+                  options(
+                    travel
+                        ? ['Planned', 'Completed', 'Cancelled']
+                        : ['Planned', 'Live', 'Completed', 'Not executed'],
+                  ),
+                ),
+                if (!travel) ...[
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(bottom: 8),
+                    leading: const Icon(Icons.photo_camera_outlined),
+                    title: Text(
+                      photo != null || existingPhoto != null
+                          ? 'Display photo'
+                          : 'Add a photo (optional)',
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    children: [
+                      if (photo != null)
+                        Image.memory(photo!, height: 120, fit: BoxFit.contain)
+                      else if (existingPhoto != null &&
+                          draft['removePhoto'] != true)
+                        FutureBuilder<Uint8List>(
+                          future: existingPhoto,
+                          builder:
+                              (context, snapshot) =>
+                                  snapshot.hasData
+                                      ? Image.memory(
+                                        snapshot.data!,
+                                        height: 120,
+                                      )
+                                      : const Text('Loading display photo'),
+                        ),
+                      if (photo != null ||
+                          (existingPhoto != null &&
+                              draft['removePhoto'] != true))
+                        Text(
+                          draft['store']?.toString() ?? '',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      TextButton.icon(
+                        onPressed:
+                            saving
+                                ? null
+                                : () async {
+                                  final image = await ImagePicker().pickImage(
+                                    source: ImageSource.gallery,
+                                    maxWidth: 1600,
+                                    imageQuality: 85,
+                                  );
+                                  if (image == null) return;
+                                  final bytes = await image.readAsBytes();
+                                  if (mounted)
+                                    setState(() {
+                                      photo = bytes;
+                                      draft['removePhoto'] = false;
+                                    });
+                                },
+                        icon: const Icon(Icons.photo_library_outlined),
+                        label: const Text('Choose photo'),
+                      ),
+                      if (existingPhoto != null && photo == null)
+                        CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          value: draft['removePhoto'] == true,
+                          title: const Text('Remove saved photo'),
+                          onChanged:
+                              saving
+                                  ? null
+                                  : (value) => setState(
+                                    () => draft['removePhoto'] = value == true,
+                                  ),
+                        ),
+                    ],
+                  ),
+                ],
+                if (error != null)
+                  Text(
+                    error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        bottomNavigationBar: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: loackerAccent,
+                minimumSize: const Size.fromHeight(48),
+              ),
+              onPressed: saving ? null : save,
+              icon: const Icon(Icons.check),
+              label: Text(
+                saving ? 'Saving…' : (travel ? 'Save trip' : 'Save display'),
+              ),
             ),
           ),
         ),

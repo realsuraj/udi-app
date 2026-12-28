@@ -9,6 +9,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:promoter_kiosk/core/security/token_store.dart';
+import 'package:promoter_kiosk/core/widgets/loacker_brand.dart';
 import 'package:promoter_kiosk/features/authentication/domain/repositories/auth_repository.dart';
 import 'package:promoter_kiosk/features/authentication/presentation/bloc/auth_cubit.dart';
 import 'package:promoter_kiosk/features/authentication/presentation/login_screen.dart';
@@ -183,7 +184,7 @@ void main() {
         (widget) =>
             widget is Image &&
             widget.image ==
-                const AssetImage('assets/branding/udi_tracker_logo.png'),
+                const AssetImage(TnvTrackerLogo.asset),
       ),
       findsOneWidget,
     );

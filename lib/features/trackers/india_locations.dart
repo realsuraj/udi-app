@@ -87,6 +87,8 @@ class IndiaLocationFields extends StatefulWidget {
     required this.zone,
     required this.onZoneChanged,
     required this.zoneStates,
+    this.compact = false,
+    this.allowUnchangedLocation = false,
   });
 
   final String value;
@@ -95,6 +97,8 @@ class IndiaLocationFields extends StatefulWidget {
   final String zone;
   final ValueChanged<String> onZoneChanged;
   final Map<String, List<String>> zoneStates;
+  final bool compact;
+  final bool allowUnchangedLocation;
 
   @override
   State<IndiaLocationFields> createState() => _IndiaLocationFieldsState();
@@ -188,14 +192,27 @@ class _IndiaLocationFieldsState extends State<IndiaLocationFields> {
             (context, controller, focusNode, submit) => TextFormField(
               controller: controller,
               focusNode: focusNode,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Zone',
                 hintText: 'Search zone',
-                prefixIcon: Icon(Icons.search),
+                prefixIcon: const Icon(Icons.search),
+                counterText: '',
+                isDense: widget.compact,
+                contentPadding:
+                    widget.compact
+                        ? const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        )
+                        : null,
               ),
               onChanged: changeZone,
               validator: (input) {
                 final text = input?.trim().toUpperCase() ?? '';
+                if (widget.allowUnchangedLocation &&
+                    text == widget.zone.trim().toUpperCase() &&
+                    selectedCity == widget.value)
+                  return null;
                 return widget.zoneStates.containsKey(text)
                     ? null
                     : 'Choose a valid zone';
@@ -203,7 +220,7 @@ class _IndiaLocationFieldsState extends State<IndiaLocationFields> {
               onFieldSubmitted: (_) => submit(),
             ),
       ),
-      const SizedBox(height: 10),
+      SizedBox(height: widget.compact ? 0 : 10),
       LayoutBuilder(
         builder:
             (context, bounds) => Autocomplete<String>(
@@ -257,15 +274,28 @@ class _IndiaLocationFieldsState extends State<IndiaLocationFields> {
                     focusNode: focusNode,
                     enabled: widget.zoneStates.containsKey(selectedZone),
                     maxLength: 120,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'City',
                       hintText: 'Search or enter city',
-                      prefixIcon: Icon(Icons.search),
+                      prefixIcon: const Icon(Icons.search),
+                      counterText: '',
+                      isDense: widget.compact,
+                      contentPadding:
+                          widget.compact
+                              ? const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              )
+                              : null,
                     ),
                     onChanged: changeCity,
                     validator: (input) {
                       if (input == null || input.trim().isEmpty)
                         return 'Required';
+                      if (widget.allowUnchangedLocation &&
+                          selectedZone == widget.zone &&
+                          selectedCity == widget.value)
+                        return null;
                       return selectedCity.contains(',')
                           ? null
                           : 'Choose a city suggestion to link its state';
