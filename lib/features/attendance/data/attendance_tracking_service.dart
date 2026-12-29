@@ -238,7 +238,7 @@ class AttendanceTrackingService {
         shiftEnd != null &&
         punchedAt.isBefore(now) &&
         now.isBefore(shiftEnd)) {
-      await start();
+      if (!_api.emulatorGpsBypass) await start();
     }
   }
 
@@ -340,10 +340,23 @@ class AttendanceTrackingService {
     );
   }
 
-  Future<void> punchIn({Future<bool> Function()? requestAccess}) async {
+  Future<void> punchIn({
+    Future<bool> Function()? requestAccess,
+    Future<bool> Function(String owner, String punchId, Position? position)?
+    beforePunch,
+  }) async {
+    final emulatorGps = _api.emulatorGpsBypass;
     var assignment = await checkPunchInKiosk();
     final profileAge = Stopwatch()..start();
-    if (requestAccess != null && !await requestAccess()) return;
+    var accessGranted = emulatorGps || requestAccess == null;
+    if (!accessGranted) {
+      try {
+        accessGranted = await requestAccess!();
+      } on Exception {
+        if (beforePunch == null) rethrow;
+      }
+    }
+    if (!accessGranted && beforePunch == null) return;
     if (await _tokens.userId() != assignment.ownerId) {
       throw StateError('Sign in again before punching in.');
     }
@@ -372,18 +385,106 @@ class AttendanceTrackingService {
         // The device can still check its saved punches while disconnected.
       }
     }
-    if (!await _tokens.locationConsentGiven()) {
+    final previous = await queue.openPresenceId(ownerId);
+    final previousEnd = await _tokens.punchedInShiftEnd();
+    if (previous != null && previousEnd != null && now.isBefore(previousEnd)) {
+      throw StateError('Punch out of your current shift first.');
+    }
+
+    final presenceId = const Uuid().v4();
+    Position? position;
+    if (accessGranted) {
+      try {
+        position = await _punchPosition(assigned, emulatorGps);
+      } on Exception {
+        if (beforePunch == null) rethrow;
+      } on StateError {
+        if (beforePunch == null) rethrow;
+      }
+    }
+    if (beforePunch != null &&
+        !await beforePunch(ownerId, presenceId, position))
+      return;
+    if (await _tokens.userId() != ownerId) {
+      throw StateError('Sign in again before punching in.');
+    }
+    final started = beforePunch == null ? position!.timestamp : DateTime.now();
+    final punchedAt = DateTime.fromMillisecondsSinceEpoch(
+      started.millisecondsSinceEpoch,
+      isUtc: true,
+    );
+    if (previous != null) {
+      await queue.checkOut(
+        ownerId,
+        previous,
+        at:
+            previousEnd != null && previousEnd.isBefore(punchedAt)
+                ? previousEnd
+                : punchedAt,
+      );
+    }
+    // A fix taken before the cameras opened is separate from the start time.
+    // The server requires a linked GPS sample to be at or after punch-in.
+    final event =
+        position == null
+            ? null
+            : await _locationEvent(
+              queue,
+              assigned,
+              position,
+              punchedAt,
+              presenceId,
+            );
+    if (position != null && position.timestamp.isBefore(punchedAt)) {
+      event!.remove('punchedAt');
+    }
+    await queue.checkIn(
+      ownerId,
+      presenceId,
+      at: punchedAt,
+      locationEvent: event,
+    );
+    await _tokens.savePunchIn(
+      punchedAt,
+      punchedAt.add(const Duration(hours: 24)),
+      presenceId: presenceId,
+    );
+    // Keep the scoped credential from the punch check if connectivity drops
+    // between the first fix and the profile refresh.
+    _uploadToken = assigned.locationUploadToken;
+    if ((emulatorGps || !accessGranted) && !await _tokens.isOfflineSession()) {
+      unawaited(_syncPunches(ownerId));
+      if (position != null) {
+        unawaited(_syncPending(ownerId).catchError((Object _) {}));
+      }
+    }
+    if (!emulatorGps && accessGranted) {
+      await _start(
+        punch:
+            profileAge.elapsed < const Duration(seconds: 30)
+                ? assignment
+                : null,
+      );
+    }
+  }
+
+  Future<Position> _punchPosition(
+    PromoterProfile assigned,
+    bool emulatorGps,
+  ) async {
+    if (!emulatorGps && !await _tokens.locationConsentGiven()) {
       throw StateError('Enable location access before punching in.');
     }
-    if (!await Geolocator.isLocationServiceEnabled()) {
+    if (!emulatorGps && !await Geolocator.isLocationServiceEnabled()) {
       throw StateError('Turn on GPS before punching in.');
     }
-    if (await Geolocator.checkPermission() != LocationPermission.always ||
-        await Geolocator.getLocationAccuracy() !=
-            LocationAccuracyStatus.precise) {
+    if (!emulatorGps &&
+        (await Geolocator.checkPermission() != LocationPermission.always ||
+            await Geolocator.getLocationAccuracy() !=
+                LocationAccuracyStatus.precise)) {
       throw StateError('Allow precise background location before punching in.');
     }
-    if (defaultTargetPlatform == TargetPlatform.android) {
+    if (!emulatorGps && defaultTargetPlatform == TargetPlatform.android) {
       final allowed = await const MethodChannel(
         'promoter_kiosk/notifications',
       ).invokeMethod<bool>('requestAttendanceNotificationPermission');
@@ -394,24 +495,33 @@ class AttendanceTrackingService {
       }
     }
 
-    final previous = await queue.openPresenceId(ownerId);
-    final previousEnd = await _tokens.punchedInShiftEnd();
-    if (previous != null && previousEnd != null && now.isBefore(previousEnd)) {
-      throw StateError('Punch out of your current shift first.');
-    }
-
     final Position position;
-    try {
-      position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 30),
-        ),
+    if (emulatorGps) {
+      position = Position(
+        longitude: assigned.longitude!,
+        latitude: assigned.latitude!,
+        timestamp: DateTime.now(),
+        accuracy: 5,
+        altitude: 0,
+        altitudeAccuracy: 1,
+        heading: 0,
+        headingAccuracy: 1,
+        speed: 0,
+        speedAccuracy: 0,
       );
-    } on TimeoutException {
-      throw StateError(
-        'GPS could not get a location. Move to an open area and retry.',
-      );
+    } else {
+      try {
+        position = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 30),
+          ),
+        );
+      } on TimeoutException {
+        throw StateError(
+          'GPS could not get a location. Move to an open area and retry.',
+        );
+      }
     }
     final capturedAt = position.timestamp.toUtc();
     final age = DateTime.now().toUtc().difference(capturedAt);
@@ -427,49 +537,7 @@ class AttendanceTrackingService {
         'GPS did not return a fresh location. Try punching in again.',
       );
     }
-    if (await _tokens.userId() != ownerId) {
-      throw StateError('Sign in again before punching in.');
-    }
-    final punchedAt = DateTime.fromMillisecondsSinceEpoch(
-      capturedAt.millisecondsSinceEpoch,
-      isUtc: true,
-    );
-    if (previous != null) {
-      await queue.checkOut(
-        ownerId,
-        previous,
-        at:
-            previousEnd != null && previousEnd.isBefore(punchedAt)
-                ? previousEnd
-                : punchedAt,
-      );
-    }
-    final presenceId = const Uuid().v4();
-    final event = await _locationEvent(
-      queue,
-      assigned,
-      position,
-      punchedAt,
-      presenceId,
-    );
-    await queue.checkIn(
-      ownerId,
-      presenceId,
-      at: punchedAt,
-      locationEvent: event,
-    );
-    await _tokens.savePunchIn(
-      punchedAt,
-      punchedAt.add(const Duration(hours: 24)),
-      presenceId: presenceId,
-    );
-    // Keep the scoped credential from the punch check if connectivity drops
-    // between the first fix and the profile refresh.
-    _uploadToken = assigned.locationUploadToken;
-    await _start(
-      punch:
-          profileAge.elapsed < const Duration(seconds: 30) ? assignment : null,
-    );
+    return position;
   }
 
   Future<void> punchOut() async {

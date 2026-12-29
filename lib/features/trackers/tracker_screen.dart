@@ -1034,14 +1034,10 @@ class _TrackerScreenState extends State<TrackerScreen> {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(20),
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFFCF102B), Color(0xFF920D29)],
-        ),
+       
       ),
       child: DefaultTextStyle.merge(
-        style: const TextStyle(color: Colors.white),
+        style: const TextStyle(color: Color(0xFF5E2730)),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1049,7 +1045,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
               children: [
                 const Icon(
                   Icons.calendar_today_outlined,
-                  color: Colors.white,
+                  color: Color(0xFF5E2730),
                   size: 17,
                 ),
                 const SizedBox(width: 8),
@@ -1075,37 +1071,51 @@ class _TrackerScreenState extends State<TrackerScreen> {
               minHeight: 6,
               semanticsLabel: 'Monthly completion',
               borderRadius: BorderRadius.circular(8),
-              color: Colors.white,
-              backgroundColor: Colors.white24,
+              color: const Color(0xFF8F414A),
+              backgroundColor: const Color(0xFF8F414A).withValues(alpha: 0.16),
             ),
             const SizedBox(height: 14),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 for (final item in [
-                  ('Visits', visits.length),
-                  ('Displays', displays.length),
-                  ('Completed', completed),
-                ])
+                  (
+                    'Visits',
+                    visits.length,
+                    Icons.event_outlined,
+                    const Color(0xFF986008),
+                  ),
+                  (
+                    'Displays',
+                    displays.length,
+                    Icons.check_circle_outline_rounded,
+                    const Color(0xFF167448),
+                  ),
+                  (
+                    'Completed',
+                    completed,
+                    Icons.task_alt_rounded,
+                    const Color(0xFF236099),
+                  ),
+                ]) ...[
+                  if (item != (
+                        'Visits',
+                        visits.length,
+                        Icons.event_outlined,
+                        const Color(0xFF986008),
+                      ))
+                    const SizedBox(width: 7),
                   Expanded(
-                    child: Column(
-                      children: [
-                        Text(
-                          '${item.$2}',
-                          style: const TextStyle(
-                            fontSize: 26,
-                            height: 1.2,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        Text(
-                          item.$1,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ],
+                    child: TrackerStatusTile(
+                      label: item.$1,
+                      count: item.$2,
+                      icon: item.$3,
+                      color: item.$4,
+                      selected: false,
+                      onTap: () {},
                     ),
                   ),
+                ],
               ],
             ),
           ],

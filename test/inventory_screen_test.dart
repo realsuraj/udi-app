@@ -247,7 +247,16 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(find.text('Assorted pack'), 60);
+      await tester.scrollUntilVisible(
+        find.text('Assorted pack'),
+        60,
+        scrollable: find.descendant(
+          of: find.byType(ListView),
+          matching: find.byWidgetPredicate(
+            (widget) => widget is Scrollable && widget.axisDirection == AxisDirection.down,
+          ),
+        ),
+      );
       expect(
         tester.getTopLeft(find.text('Cocoa & Milk')).dy,
         lessThan(tester.getTopLeft(find.text('Assorted pack')).dy),
@@ -274,7 +283,7 @@ void main() {
       await tester.tap(find.text('Save count'));
       await tester.pumpAndSettle();
       expect(api.saves, 1);
-      expect(find.text('14 pcs'), findsOneWidget);
+      expect(find.text('874 pcs'), findsOneWidget);
       router.pop();
       await tester.pumpAndSettle();
       expect(find.textContaining('14 pcs'), findsOneWidget);
@@ -288,11 +297,11 @@ void main() {
     expect(find.text('Cocoa & Milk'), findsOneWidget);
     expect(find.text('Cremkakao'), findsNothing);
     expect(find.text('Pcs: 8'), findsOneWidget);
-    expect(find.text('Cartons'), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is Semantics && w.properties.label == 'Cartons: 2'), findsOneWidget);
     expect(find.text('2'), findsOneWidget);
-    expect(find.text('20 pcs'), findsOneWidget);
-    expect(find.text('Loose pieces'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TextButton, 'Edit'));
+    expect(find.text('880 pcs'), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is Semantics && w.properties.label == 'Pcs: 20'), findsOneWidget);
+    await tester.tap(find.byTooltip('Edit kiosk stock'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey(InventoryBalance.kiosk)), findsOneWidget);
     expect(find.byType(TextField), findsOneWidget);
@@ -375,7 +384,8 @@ void main() {
       await tester.tap(find.text('Save count of 0'));
       await tester.pumpAndSettle();
       expect(api.saves, 1);
-      expect(find.text('0 pcs'), findsOneWidget);
+      expect(find.text('860 pcs'), findsOneWidget);
+      expect(find.byWidgetPredicate((w) => w is Semantics && w.properties.label == 'Pcs: 0'), findsOneWidget);
       expect(find.text('2'), findsOneWidget);
     },
   );
@@ -390,7 +400,7 @@ void main() {
       find.byWidgetPredicate(
         (widget) =>
             widget is Image &&
-            widget.semanticLabel == 'Mall kiosk with bins of wrapped snacks',
+            widget.semanticLabel == 'Kiosk display with bins of wrapped snacks',
       ),
       findsOneWidget,
     );
@@ -399,9 +409,11 @@ void main() {
       find.text('Promoter counts can be saved on Mondays (IST).'),
       findsNothing,
     );
-    final kioskButton = find.widgetWithText(TextButton, 'Edit').first;
-    expect(tester.widget<TextButton>(kioskButton).onPressed, isNull);
-    expect(find.textContaining('SEALED UNTIL'), findsOneWidget);
+    final kioskButton = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == 'Edit kiosk stock',
+    ).first;
+    expect(tester.widget<IconButton>(kioskButton).onPressed, isNull);
+    expect(find.byIcon(Icons.lock_rounded), findsWidgets);
     await tester.pumpWidget(const SizedBox.shrink());
     await _openInventory(tester, false, backOffice: true);
     expect(find.text('Pcs: 8'), findsNothing);
@@ -409,12 +421,12 @@ void main() {
       find.byWidgetPredicate(
         (widget) =>
             widget is Image &&
-            widget.semanticLabel == 'Mall stockroom with cartons on shelves',
+            widget.semanticLabel == 'Stockroom shelves with cartons',
       ),
       findsOneWidget,
     );
     final button = find.widgetWithText(OutlinedButton, 'Edit').first;
     expect(tester.widget<OutlinedButton>(button).onPressed, isNull);
-    expect(find.textContaining('SEALED UNTIL'), findsOneWidget);
+    expect(find.byIcon(Icons.lock_rounded), findsWidgets);
   });
 }

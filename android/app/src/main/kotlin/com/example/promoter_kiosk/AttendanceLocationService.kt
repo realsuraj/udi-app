@@ -36,8 +36,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Owns GPS and durable writes independently of the Flutter activity/engine. */
 class AttendanceLocationService : Service(), LocationListener {
     companion object {
-        private const val CHANNEL = "attendance_background_v2"
+        private const val CHANNEL = "attendance_background_v3"
+        private const val ALERT_CHANNEL = "attendance_gps_alert_v1"
         private const val NOTIFICATION_ID = 15015
+        private const val ALERT_NOTIFICATION_ID = 15016
+        private const val ALERT_INTERVAL_MS = 60_000L
         private const val FIX_TIMEOUT = 60 * 1000L
         private fun hasKioskCoordinates(config: JSONObject): Boolean =
             config.optDouble("latitude") in -90.0..90.0 &&
@@ -112,6 +115,7 @@ class AttendanceLocationService : Service(), LocationListener {
     private val uploadWorker = Executors.newSingleThreadExecutor()
     private var lastProblem = ""
     private var retryReportAt = 0L
+    private var nextGpsAlertElapsed = 0L
 
     // Flutter can be suspended while the foreground service is collecting fixes.
     private fun reportProblem(settings: JSONObject, reason: String) {
@@ -151,12 +155,27 @@ class AttendanceLocationService : Service(), LocationListener {
                 showNotification(samplingMessage(settings))
             }
             val from = settings.getLong("from")
-            if (now >= from && !acquiring && SystemClock.elapsedRealtime() >= nextSampleElapsed) {
+            val accessIssue = if (now >= from) accessProblem() else null
+            if (accessIssue == "GPS_DISABLED") {
+                updateStatus("GPS_DISABLED")
+                reportProblem(settings, "GPS_DISABLED")
+                val warning = "Turn on phone location to resume attendance."
+                if (notificationText != warning) showNotification(warning)
+                maybeShowGpsAlert(warning)
+            } else if (trackingStatus == "GPS_DISABLED" && accessIssue == null) {
+                cancelGpsAlert()
+                updateStatus("WAITING_FOR_SAMPLE")
+                showNotification(samplingMessage(settings))
+            } else if (accessIssue == null) {
+                cancelGpsAlert()
+            }
+            if (now >= from && accessIssue == null && !acquiring && SystemClock.elapsedRealtime() >= nextSampleElapsed) {
                 requestFix()
             }
             if (now >= from) uploadPending()
             val untilNextWork = when {
                 now < from -> from - now
+                accessIssue == "GPS_DISABLED" -> (nextGpsAlertElapsed - SystemClock.elapsedRealtime()).coerceIn(1L, ALERT_INTERVAL_MS)
                 acquiring -> 30_000L
                 else -> (nextSampleElapsed - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
             }
@@ -186,8 +205,18 @@ class AttendanceLocationService : Service(), LocationListener {
         locations = getSystemService(LOCATION_SERVICE) as LocationManager
         state = AttendanceServiceState(this)
         if (Build.VERSION.SDK_INT >= 26) {
-            getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL, "Attendance tracking", NotificationManager.IMPORTANCE_LOW)
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Attendance tracking", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "Shows that attendance tracking is running while punched in."
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+            )
+            manager.createNotificationChannel(
+                NotificationChannel(ALERT_CHANNEL, "Location reminders", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Reminds you every minute if location is turned off while punched in."
+                }
             )
         }
     }
@@ -205,6 +234,8 @@ class AttendanceLocationService : Service(), LocationListener {
             stopSession(next)
             return START_NOT_STICKY
         }
+        // Apply config before building the first notification so the live chronometer has the punch-in time.
+        config = next
         notificationText = samplingMessage(next)
         val notification = notification(notificationText)
         try {
@@ -228,8 +259,11 @@ class AttendanceLocationService : Service(), LocationListener {
         super.onTaskRemoved(rootIntent)
         val active = config ?: return
         if (System.currentTimeMillis() < active.getLong("until") &&
-            samePunch(state.configuration(), active) && !isBackgroundRestricted(this)) {
+            samePunch(state.configuration(), active)) {
             showNotification(notificationText)
+            if (accessProblem() == "GPS_DISABLED") {
+                maybeShowGpsAlert("Turn on phone location to resume attendance.")
+            }
         }
     }
 
@@ -486,17 +520,61 @@ class AttendanceLocationService : Service(), LocationListener {
 
     private fun notification(text: String): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return NotificationCompat.Builder(this, CHANNEL)
+        val punchOutIntent = Intent(this, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_PUNCH_OUT
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val punchOutPending = PendingIntent.getActivity(
+            this,
+            2,
+            punchOutIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val punchedAtMs = (config ?: state.configuration())?.optLong("from", 0L) ?: 0L
+        val builder = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_attendance_location)
-            .setContentTitle("UDI Emp · Attendance tracking")
+            .setContentTitle("UDI Emp · Punched in")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .addAction(0, "Punch out", punchOutPending)
+        if (punchedAtMs > 0L) {
+            builder
+                .setWhen(punchedAtMs)
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+        }
+        return builder.build()
+    }
+
+    private fun maybeShowGpsAlert(text: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now < nextGpsAlertElapsed) return
+        nextGpsAlertElapsed = now + ALERT_INTERVAL_MS
+        val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val alert = NotificationCompat.Builder(this, ALERT_CHANNEL)
+            .setSmallIcon(R.drawable.ic_attendance_location)
+            .setContentTitle("Turn on location")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .build()
+        getSystemService(NotificationManager::class.java).notify(ALERT_NOTIFICATION_ID, alert)
+    }
+
+    private fun cancelGpsAlert() {
+        nextGpsAlertElapsed = 0L
+        getSystemService(NotificationManager::class.java).cancel(ALERT_NOTIFICATION_ID)
     }
 
     private fun showNotification(text: String) {
@@ -507,6 +585,7 @@ class AttendanceLocationService : Service(), LocationListener {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         finishFix()
+        cancelGpsAlert()
         uploadWorker.shutdown()
         state.close()
         wakeLock?.let { if (it.isHeld) it.release() }
@@ -516,8 +595,30 @@ class AttendanceLocationService : Service(), LocationListener {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-    override fun onProviderEnabled(provider: String) {}
-    override fun onProviderDisabled(provider: String) {}
+    override fun onProviderEnabled(provider: String) {
+        val settings = config ?: return
+        if (System.currentTimeMillis() >= settings.getLong("until")) return
+        if (accessProblem() == null) {
+            cancelGpsAlert()
+            nextSampleElapsed = SystemClock.elapsedRealtime()
+            updateStatus("WAITING_FOR_SAMPLE")
+            showNotification(samplingMessage(settings))
+            handler.removeCallbacks(tick)
+            handler.post(tick)
+        }
+    }
+
+    override fun onProviderDisabled(provider: String) {
+        val settings = config ?: return
+        if (System.currentTimeMillis() >= settings.getLong("until")) return
+        if (accessProblem() == "GPS_DISABLED") {
+            val warning = "Turn on phone location to resume attendance."
+            updateStatus("GPS_DISABLED")
+            reportProblem(settings, "GPS_DISABLED")
+            showNotification(warning)
+            maybeShowGpsAlert(warning)
+        }
+    }
     @Deprecated("Required on older Android versions")
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
 }

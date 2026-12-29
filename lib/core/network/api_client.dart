@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 
 import '../security/token_store.dart';
 import '../../features/authentication/domain/auth_tokens.dart';
@@ -14,9 +15,11 @@ class ApiClient {
     'API_BASE_URL',
     defaultValue: 'https://backenduidadmin.udiservice.com/api/v1',
   );
+  static const _emulatorGpsRequested = bool.fromEnvironment('EMULATOR');
 
   ApiClient(this._tokens, {String baseUrl = _defaultBaseUrl})
-    : _dio = Dio(
+    : _baseUrl = baseUrl,
+      _dio = Dio(
         BaseOptions(
           baseUrl: baseUrl,
           connectTimeout: const Duration(seconds: 12),
@@ -102,6 +105,15 @@ class ApiClient {
     );
     _dio.interceptors.add(backendGuard);
   }
+
+  final String _baseUrl;
+
+  bool get emulatorGpsBypass =>
+      kDebugMode &&
+      _emulatorGpsRequested &&
+      (Uri.tryParse(_baseUrl)?.host == '10.0.2.2' ||
+          Uri.tryParse(_baseUrl)?.host == 'localhost' ||
+          Uri.tryParse(_baseUrl)?.host == '127.0.0.1');
 
   final TokenStore _tokens;
   final Dio _dio;
@@ -300,10 +312,14 @@ class ApiClient {
 
   Future<({List<PromoterPhoto> items, String? nextBefore})> getMyPhotos({
     String? before,
+    String? kind,
   }) async {
     final response = await _dio.get<Map<String, dynamic>>(
       '/promoter/photos',
-      queryParameters: {if (before != null) 'before': before},
+      queryParameters: {
+        if (before != null) 'before': before,
+        if (kind != null) 'kind': kind,
+      },
     );
     final page = response.data!;
     return (

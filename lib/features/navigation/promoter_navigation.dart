@@ -4,19 +4,20 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
 
 import '../attendance/data/attendance_tracking_service.dart';
 import '../attendance/presentation/location_setup_screen.dart';
 import '../../core/security/token_store.dart';
+import '../../core/network/api_client.dart';
 import '../../core/widgets/kiosk_icon.dart';
 import '../inventory/data/inventory_sync.dart';
 import '../profile/presentation/promoter_photo_upload.dart';
-import '../sales/data/offline_sales_queue.dart';
 
 class PunchInNotification extends Notification {
-  PunchInNotification({this.addMore = false, this.openCamera = false});
-  final bool addMore, openCamera;
+  PunchInNotification({this.onUploaded});
+  final VoidCallback? onUploaded;
 }
 
 /// Hosts the primary tabs in a stateful shell so each tab keeps its own
@@ -34,17 +35,31 @@ class _PromoterNavigationState extends State<PromoterNavigation>
     with WidgetsBindingObserver {
   InventorySync? _inventory;
   StreamSubscription<List<ConnectivityResult>>? _network;
+  StreamSubscription<ServiceStatus>? _locationStatus;
   Timer? _retryInventory;
+  Timer? _locationReminderTimer;
   bool _photoPromptOpen = false;
   bool _wasBackgrounded = false;
   bool _starting = true;
   bool _checkingAccess = false;
-  String? _uploadedPunchId;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _locationStatus = Geolocator.getServiceStatusStream().listen((status) {
+      if (status == ServiceStatus.disabled && !_starting && !_checkingAccess) {
+        unawaited(_showLocationConsentIfNeeded());
+      }
+    }, onError: (Object _) {});
+    _locationReminderTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (WidgetsBinding.instance.lifecycleState ==
+              AppLifecycleState.resumed &&
+          !_starting &&
+          !_checkingAccess) {
+        unawaited(_showLocationConsentIfNeeded());
+      }
+    });
     unawaited(_resumeTracking());
     _inventory = context.read<InventorySync?>();
     if (_inventory != null) {
@@ -72,7 +87,6 @@ class _PromoterNavigationState extends State<PromoterNavigation>
     } finally {
       _starting = false;
     }
-    await _showPunchPhotoIfNeeded();
   }
 
   @override
@@ -85,21 +99,13 @@ class _PromoterNavigationState extends State<PromoterNavigation>
       unawaited(_resumeTracking());
       _syncInventory();
       if (_wasBackgrounded && !_starting && !_checkingAccess) {
-        unawaited(_checkAccessThenPhotos());
+        unawaited(_showLocationConsentIfNeeded());
       }
       _wasBackgrounded = false;
     }
   }
 
-  Future<void> _checkAccessThenPhotos() async {
-    await _showLocationConsentIfNeeded(activeOnly: true);
-    if (mounted) await _showPunchPhotoIfNeeded();
-  }
-
-  Future<void> _showPunchPhotoIfNeeded({
-    bool addMore = false,
-    bool openCamera = false,
-  }) async {
+  Future<void> _showPunchPhotoIfNeeded({VoidCallback? onUploaded}) async {
     if (!mounted || _starting || _photoPromptOpen) return;
     _photoPromptOpen = true;
     final tokens = context.read<TokenStore>();
@@ -113,16 +119,10 @@ class _PromoterNavigationState extends State<PromoterNavigation>
       final shiftEnd = await tokens.punchedInShiftEnd();
       if (owner == null ||
           punchId == null ||
-          (!addMore && punchId == _uploadedPunchId) ||
           shiftEnd == null ||
           !DateTime.now().isBefore(shiftEnd)) {
         return;
       }
-      final queue = await OfflineSalesQueue.open();
-      const completedPhoto = 'uploaded_punch_photo';
-      if (!addMore &&
-          await queue.readSnapshot(owner, completedPhoto) == punchId)
-        return;
       final recovered = await recoverPromoterPhoto(owner, punchId: punchId);
       if (!mounted ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
@@ -138,16 +138,18 @@ class _PromoterNavigationState extends State<PromoterNavigation>
                 owner: owner,
                 punchId: punchId,
                 recovered: recovered,
-                openCamera: openCamera,
               ),
         ),
       );
       if (url == null) return;
-      _uploadedPunchId = punchId;
-      await queue.saveSnapshot(owner, completedPhoto, punchId);
+      if (await tokens.userId() == owner &&
+          await tokens.punchedPresenceId() == punchId) {
+        await tokens.markAttendancePhotoDone(punchId);
+      }
+      onUploaded?.call();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Store photos added to attendance.')),
+          const SnackBar(content: Text('Attendance photos uploaded.')),
         );
       }
     } catch (error) {
@@ -180,19 +182,22 @@ class _PromoterNavigationState extends State<PromoterNavigation>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _locationReminderTimer?.cancel();
+    unawaited(_locationStatus?.cancel());
     unawaited(_network?.cancel());
     _retryInventory?.cancel();
     super.dispose();
   }
 
-  Future<void> _showLocationConsentIfNeeded({bool activeOnly = false}) async {
+  Future<void> _showLocationConsentIfNeeded() async {
     if (!mounted || _checkingAccess) return;
     _checkingAccess = true;
     try {
       final tokens = context.read<TokenStore>();
       final end = await tokens.punchedInShiftEnd();
       final active = end != null && await tokens.isPunchedInFor(end);
-      if (activeOnly && !active) return;
+      if (!active || !mounted) return;
+      if (context.read<ApiClient>().emulatorGpsBypass) return;
       final consent = await tokens.locationConsentGiven();
       if (!mounted) return;
       final issue =
@@ -220,12 +225,7 @@ class _PromoterNavigationState extends State<PromoterNavigation>
     final selectedIndex = widget.navigationShell.currentIndex;
     return NotificationListener<PunchInNotification>(
       onNotification: (event) {
-        unawaited(
-          _showPunchPhotoIfNeeded(
-            addMore: event.addMore,
-            openCamera: event.openCamera,
-          ),
-        );
+        unawaited(_showPunchPhotoIfNeeded(onUploaded: event.onUploaded));
         return true;
       },
       child: Scaffold(

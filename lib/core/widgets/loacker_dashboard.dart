@@ -351,11 +351,13 @@ class LoackerShortcut extends StatelessWidget {
     required this.label,
     required this.onPressed,
     this.description,
+    this.done = false,
   });
   final IconData icon;
   final String label;
   final VoidCallback? onPressed;
   final String? description;
+  final bool done;
 
   @override
   Widget build(BuildContext context) => Tooltip(
@@ -371,7 +373,28 @@ class LoackerShortcut extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 20),
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Icon(icon, size: 20),
+              if (done)
+                Positioned(
+                  right: -8,
+                  top: -4,
+                  child: Container(
+                    decoration: const BoxDecoration(
+                      color: Colors.white,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.check_circle,
+                      size: 14,
+                      color: Color(0xFF37852C),
+                    ),
+                  ),
+                ),
+            ],
+          ),
           const SizedBox(height: 4),
           Text(
             label,

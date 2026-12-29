@@ -1,5 +1,6 @@
 import Flutter
 import UIKit
+import Vision
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -12,6 +13,27 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "AttendanceSelfie") {
+      let channel = FlutterMethodChannel(name: "promoter_kiosk/selfie",
+                                         binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        guard call.method == "hasFace", let bytes = call.arguments as? FlutterStandardTypedData else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+          let request = VNDetectFaceRectanglesRequest()
+          let handler = VNImageRequestHandler(data: bytes.data, options: [:])
+          do {
+            try handler.perform([request])
+            let hasFace = !(request.results ?? []).isEmpty
+            DispatchQueue.main.async { result(hasFace) }
+          } catch {
+            DispatchQueue.main.async { result(nil) }
+          }
+        }
+      }
+    }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "InstalledAppVersion") {
       let channel = FlutterMethodChannel(name: "promoter_kiosk/app_updates",
                                          binaryMessenger: registrar.messenger())

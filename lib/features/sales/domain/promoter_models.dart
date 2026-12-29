@@ -144,11 +144,15 @@ class PromoterPhoto {
     : id = json['id'] as String,
       url = json['imageUrl'] as String,
       kind = json['kind'] as String?,
+      note = json['note'] as String?,
+      punchId = json['punchId'] as String?,
       uploadedAt = DateTime.parse(json['uploadedAt'] as String);
 
   final String id;
   final String url;
   final String? kind;
+  final String? note;
+  final String? punchId;
   final DateTime uploadedAt;
 
   bool get isProfile => kind == 'PROFILE';
@@ -156,7 +160,11 @@ class PromoterPhoto {
   String get label => switch (kind) {
     'PROFILE' => 'Profile photo',
     'ISSUE' => 'Issue report',
-    'PUNCH_IN' => 'Attendance photo',
+    'PUNCH_IN' => switch (note) {
+      'Store selfie' || 'Presenty photo' => 'Presenty photo',
+      'Kiosk photo' => 'Kiosk photo',
+      _ => 'Attendance photo',
+    },
     _ => 'Work photo',
   };
 }

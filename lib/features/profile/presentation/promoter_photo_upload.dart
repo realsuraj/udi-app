@@ -1,6 +1,8 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'promoter_photo_gallery.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image/image.dart' as images;
@@ -9,14 +11,21 @@ import 'package:uuid/uuid.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../../core/security/token_store.dart';
+import '../../../core/widgets/share_image_button.dart';
 import '../../sales/data/offline_sales_queue.dart';
 
 const _pickerState = 'promoter_photo_picker';
 const _maxPhotoBytes = 10 * 1024 * 1024;
 
 class RecoveredPhoto {
-  const RecoveredPhoto(this.file, this.source, this.profile);
+  const RecoveredPhoto(
+    this.file,
+    this.source,
+    this.profile, {
+    this.selfie = false,
+  });
 
+  final bool selfie;
   final XFile file;
   final ImageSource source;
   final bool profile;
@@ -43,10 +52,33 @@ Future<RecoveredPhoto?> recoverPromoterPhoto(
       files.first,
       pending['camera'] == true ? ImageSource.camera : ImageSource.gallery,
       pending['profile'] == true,
+      selfie: pending['selfie'] == true,
     );
   } finally {
     await queue.saveSnapshot(owner, _pickerState, const <String, bool>{});
   }
+}
+
+typedef AttendancePhoto =
+    ({Uint8List bytes, String id, DateTime time, Position gps, bool selfie});
+
+Future<String> uploadAttendancePhoto(
+  ApiClient api,
+  String punchId,
+  AttendancePhoto shot,
+) {
+  return api.uploadPromoterPhoto(shot.bytes, {
+    'uploadId': shot.id,
+    'punchId': punchId,
+    'kind': 'PUNCH_IN',
+    'note': shot.selfie ? 'Presenty photo' : 'Kiosk photo',
+    'source': 'CAMERA',
+    'capturedAt': shot.time.toUtc().toIso8601String(),
+    'latitude': shot.gps.latitude,
+    'longitude': shot.gps.longitude,
+    'accuracyMeters': shot.gps.accuracy,
+    'locationAt': shot.gps.timestamp.toUtc().toIso8601String(),
+  });
 }
 
 class PromoterPhotoUpload extends StatefulWidget {
@@ -57,14 +89,14 @@ class PromoterPhotoUpload extends StatefulWidget {
     this.recovered,
     this.issue = false,
   }) : punchId = null,
-       openCamera = false;
+       punchPosition = null;
 
   const PromoterPhotoUpload.attendance({
     super.key,
     required this.owner,
     required String punchId,
+    this.punchPosition,
     this.recovered,
-    this.openCamera = false,
   }) : punchId = punchId,
        profile = false,
        issue = false;
@@ -73,8 +105,8 @@ class PromoterPhotoUpload extends StatefulWidget {
   final bool profile;
   final RecoveredPhoto? recovered;
   final String? punchId;
+  final Position? punchPosition;
   final bool issue;
-  final bool openCamera;
 
   @override
   State<PromoterPhotoUpload> createState() => _PromoterPhotoUploadState();
@@ -91,20 +123,139 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
   String _progress = '';
   bool get _punch => widget.punchId != null;
   bool get _workPhoto => !widget.profile && !_punch && !widget.issue;
-  final _shots =
-      <({Uint8List bytes, String id, DateTime time, Position gps})>[];
+  bool _selfieSkipped = false;
+  int? _retakingIndex;
+  CameraDevice? _selectedCamera;
+  bool get _needsSelfie =>
+      !_selfieSkipped && !_shots.any((shot) => shot.selfie);
+  bool get _takingSelfie =>
+      _retakingIndex != null ? _shots[_retakingIndex!].selfie : _needsSelfie;
+  bool get _readyToConfirm =>
+      _shots.length >= (_selfieSkipped ? 1 : 2) && _retakingIndex == null;
+  CameraDevice get _defaultCamera =>
+      (_punch && _takingSelfie) || widget.profile
+          ? CameraDevice.front
+          : CameraDevice.rear;
+  CameraDevice get _activeCamera => _selectedCamera ?? _defaultCamera;
+  bool get _beforePunch => widget.punchPosition != null;
+  final _shots = <AttendancePhoto>[];
 
   @override
   void initState() {
     super.initState();
     final recovered = widget.recovered;
     if (recovered != null) {
+      _selfieSkipped = _punch && !recovered.selfie;
       _prepareImage(recovered.file, recovered.source, recovered: true);
-    } else if (widget.openCamera) {
+    } else if (_punch) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_busy) _pick(ImageSource.camera);
+        if (mounted && !_busy) _promptAndPick(cancelPopsWhenEmpty: true);
       });
     }
+  }
+
+  Future<void> _promptAndPick({bool cancelPopsWhenEmpty = false}) async {
+    if (!mounted || _busy) return;
+    final selfie = _takingSelfie;
+    final action = await showDialog<String>(
+      context: context,
+      barrierDismissible: true,
+      builder:
+          (dialogContext) => AlertDialog(
+            titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+            contentPadding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+            actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            title: Text(
+              selfie ? 'Presenty photo' : 'Kiosk photo',
+              textAlign: TextAlign.center,
+            ),
+            content: SizedBox(
+              width: 280,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: SizedBox(
+                      width: double.infinity,
+                      height: 260,
+                      child: Image.asset(
+                        selfie
+                            ? 'assets/illustrations/attendance_selfie_sample.jpg'
+                            : 'assets/illustrations/attendance_kiosk_sample.jpg',
+                        fit: BoxFit.cover,
+                        alignment:
+                            selfie ? Alignment.topCenter : Alignment.center,
+                        semanticLabel:
+                            selfie
+                                ? 'Example selfie standing behind the kiosk'
+                                : 'Example kiosk photo',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    height: 40,
+                    child: Center(
+                      child: Text(
+                        selfie
+                            ? 'Please click selfie standing behind the kiosk.'
+                            : 'Please click kiosk photo.',
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        style: Theme.of(dialogContext).textTheme.bodyMedium,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              Row(
+                children: [
+                  if (selfie && _retakingIndex == null)
+                    TextButton(
+                      onPressed: () => Navigator.of(dialogContext).pop('skip'),
+                      child: const Text('Skip'),
+                    )
+                  else
+                    TextButton(
+                      onPressed:
+                          () => Navigator.of(dialogContext).pop('cancel'),
+                      child: const Text('Cancel'),
+                    ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () => Navigator.of(dialogContext).pop('open'),
+                      icon: const Icon(Icons.photo_camera_outlined, size: 18),
+                      label: const Text('Open camera'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+    );
+    if (!mounted) return;
+    if (action == 'skip') {
+      setState(() {
+        _selfieSkipped = true;
+        _selectedCamera = null;
+      });
+      await _promptAndPick();
+      return;
+    }
+    if (action != 'open') {
+      if (_retakingIndex != null) {
+        setState(() => _retakingIndex = null);
+      } else if (cancelPopsWhenEmpty && _beforePunch && _shots.isEmpty) {
+        Navigator.of(context).pop();
+      }
+      return;
+    }
+    setState(() => _selectedCamera = selfie ? CameraDevice.front : CameraDevice.rear);
+    await _pick(ImageSource.camera);
   }
 
   @override
@@ -114,6 +265,7 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
   }
 
   Future<void> _pick(ImageSource source) async {
+    final selfie = _punch && _takingSelfie;
     setState(() {
       _progress = 'Opening camera…';
       _busy = true;
@@ -122,6 +274,7 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
     try {
       final queue = await OfflineSalesQueue.open();
       await queue.saveSnapshot(widget.owner, _pickerState, {
+        'selfie': selfie,
         'camera': source == ImageSource.camera,
         'profile': widget.profile,
         'issue': widget.issue,
@@ -131,9 +284,10 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
       try {
         photo = await ImagePicker().pickImage(
           source: source,
-          maxWidth: 1920,
-          maxHeight: 1920,
-          imageQuality: 90,
+          preferredCameraDevice: _activeCamera,
+          maxWidth: 1280,
+          maxHeight: 1280,
+          imageQuality: 65,
           requestFullMetadata: false,
         );
       } finally {
@@ -143,10 +297,19 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
           const <String, bool>{},
         );
       }
-      if (photo != null && mounted) await _prepareImage(photo, source);
+      if (!mounted) return;
+      if (photo != null) {
+        await _prepareImage(photo, source);
+      } else if (_retakingIndex != null) {
+        setState(() => _retakingIndex = null);
+      }
     } catch (_) {
-      if (mounted)
-        setState(() => _message = 'Could not open the selected photo source.');
+      if (mounted) {
+        setState(() {
+          _retakingIndex = null;
+          _message = 'Could not open the selected photo source.';
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -168,15 +331,25 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
               ? (recovered ? await file.lastModified() : DateTime.now())
               : null;
       if (await file.length() > _maxPhotoBytes) {
-        if (mounted) setState(() => _message = 'Choose a photo under 10 MB.');
+        if (mounted) {
+          setState(() {
+            _retakingIndex = null;
+            _message = 'Choose a photo under 10 MB.';
+          });
+        }
         return;
       }
       if (_punch && source != ImageSource.camera)
         throw StateError('Take a new camera photo.');
-      Position? location;
+      Position? location = widget.punchPosition;
+      final stalePunchGps =
+          _beforePunch &&
+          location != null &&
+          location.timestamp.difference(capturedAt!).abs() >
+              const Duration(seconds: 60);
       late final Uint8List jpeg;
       await Future.wait<void>([
-        if (_punch)
+        if (_punch && (!_beforePunch || stalePunchGps))
           _workLocation().then<void>((value) {
             location = value;
           }),
@@ -184,23 +357,40 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
           jpeg = await compute(_normalizePhoto, bytes);
         }),
       ], eagerError: true);
+      final selfie = _punch && _takingSelfie;
+      final retaking = _retakingIndex;
+      if (selfie && mounted && !await _confirmSelfie(jpeg)) {
+        if (mounted && _retakingIndex != null) {
+          setState(() => _retakingIndex = null);
+        }
+        return;
+      }
       final gps = location;
       if (gps != null &&
           (gps.timestamp.difference(capturedAt!).abs() >
                   const Duration(seconds: 90) ||
-              gps.timestamp.difference(DateTime.now()).abs() >
-                  const Duration(seconds: 60))) {
+              (!_beforePunch &&
+                  gps.timestamp.difference(DateTime.now()).abs() >
+                      const Duration(seconds: 60)))) {
         throw StateError('GPS was not current. Please take another photo.');
       }
       if (!mounted) return;
       setState(() {
         if (gps != null) {
-          _shots.add((
+          final shot = (
+            selfie: selfie,
             bytes: jpeg,
             id: const Uuid().v4(),
             time: capturedAt!,
             gps: gps,
-          ));
+          );
+          if (retaking != null && retaking < _shots.length) {
+            _shots[retaking] = shot;
+          } else {
+            _shots.add(shot);
+          }
+          _retakingIndex = null;
+          if (selfie) _selectedCamera = null;
           return;
         }
         _photo = jpeg;
@@ -208,20 +398,69 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
         _source = source;
         _capturedAt = capturedAt;
       });
+      if (_punch && retaking == null && selfie && _shots.length < 2) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_busy) _promptAndPick();
+        });
+      }
     } on StateError catch (error) {
-      if (mounted) setState(() => _message = error.message);
+      if (mounted) {
+        setState(() {
+          _retakingIndex = null;
+          _message = error.message;
+        });
+      }
     } catch (_) {
-      if (mounted)
-        setState(
-          () =>
-              _message =
-                  _punch
-                      ? 'Could not capture a photo with GPS. Check location and try again.'
-                      : 'Choose a supported image, such as JPEG or PNG.',
-        );
+      if (mounted) {
+        setState(() {
+          _retakingIndex = null;
+          _message =
+              _punch
+                  ? 'Could not capture a photo with GPS. Check location and try again.'
+                  : 'Choose a supported image, such as JPEG or PNG.';
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<bool> _confirmSelfie(Uint8List bytes) async {
+    bool? hasFace;
+    try {
+      hasFace = await const MethodChannel('promoter_kiosk/selfie')
+          .invokeMethod<bool>('hasFace', bytes)
+          .timeout(const Duration(seconds: 8));
+    } on Exception {
+      hasFace = null;
+    }
+    if (hasFace == true) return true;
+    if (!mounted) return false;
+    return await showDialog<bool>(
+          context: context,
+          builder:
+              (context) => AlertDialog(
+                title: Text(
+                  hasFace == false
+                      ? 'No face detected'
+                      : 'Face check unavailable',
+                ),
+                content: const Text(
+                  'Retake the selfie or use this photo anyway.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Retake'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('Use anyway'),
+                  ),
+                ],
+              ),
+        ) ??
+        false;
   }
 
   Future<Position> _workLocation() async {
@@ -298,19 +537,12 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
               'The first photo is more than five minutes old. Remove it and take a fresh photo.',
             );
           }
-          final url = await api.uploadPromoterPhoto(shot.bytes, {
-            'uploadId': shot.id,
-            'punchId': widget.punchId,
-            'kind': 'PUNCH_IN',
-            'source': 'CAMERA',
-            'capturedAt': shot.time.toUtc().toIso8601String(),
-            'latitude': shot.gps.latitude,
-            'longitude': shot.gps.longitude,
-            'accuracyMeters': shot.gps.accuracy,
-            'locationAt': shot.gps.timestamp.toUtc().toIso8601String(),
-          });
+          final url = await uploadAttendancePhoto(api, widget.punchId!, shot);
           if (!mounted) return;
-          setState(() => _shots.removeAt(0));
+          setState(() {
+            if (shot.selfie) _selfieSkipped = true;
+            _shots.removeAt(0);
+          });
           if (_shots.isEmpty) {
             Navigator.of(context).pop(url);
             return;
@@ -362,15 +594,156 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
     }
   }
 
+  Widget _cameraSelector() => SegmentedButton<CameraDevice>(
+    showSelectedIcon: false,
+    segments: const [
+      ButtonSegment(
+        value: CameraDevice.front,
+        icon: Icon(Icons.camera_front_outlined, size: 18),
+        label: Text('Front'),
+      ),
+      ButtonSegment(
+        value: CameraDevice.rear,
+        icon: Icon(Icons.camera_rear_outlined, size: 18),
+        label: Text('Back'),
+      ),
+    ],
+    selected: {_activeCamera},
+    onSelectionChanged:
+        _busy ? null : (values) => setState(() => _selectedCamera = values.first),
+  );
+
+  Future<void> _previewShot(AttendancePhoto shot, String title) =>
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder:
+              (_) => Scaffold(
+                appBar: AppBar(
+                  title: Text(title),
+                  actions: [
+                    ShareImageButton(
+                      label: 'Share $title',
+                      fileName:
+                          shot.selfie
+                              ? 'UDI-presenty.jpg'
+                              : 'UDI-kiosk.jpg',
+                      load: () async => shot.bytes,
+                    ),
+                  ],
+                ),
+                body: SafeArea(
+                  child: Center(
+                    child: InteractiveViewer(
+                      maxScale: 5,
+                      child: Image.memory(shot.bytes, fit: BoxFit.contain),
+                    ),
+                  ),
+                ),
+              ),
+        ),
+      );
+
+  Widget _shotGalleryCard(BuildContext context, int index, AttendancePhoto shot) {
+    final title = shot.selfie ? 'Presenty photo' : 'Kiosk photo';
+    final time = MaterialLocalizations.of(
+      context,
+    ).formatTimeOfDay(TimeOfDay.fromDateTime(shot.time.toLocal()));
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      margin: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: InkWell(
+              onTap: _busy ? null : () => _previewShot(shot, title),
+              child: Image.memory(
+                shot.bytes,
+                fit: BoxFit.cover,
+                semanticLabel: title,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 6, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                Text(
+                  time,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    ShareImageButton(
+                      label: 'Share $title',
+                      fileName:
+                          shot.selfie ? 'UDI-presenty.jpg' : 'UDI-kiosk.jpg',
+                      load: () async => shot.bytes,
+                    ),
+                    IconButton(
+                      tooltip: 'Retake $title',
+                      visualDensity: VisualDensity.compact,
+                      onPressed:
+                          _busy
+                              ? null
+                              : () {
+                                setState(() {
+                                  _retakingIndex = index;
+                                  _selectedCamera = null;
+                                });
+                                _promptAndPick();
+                              },
+                      icon: const Icon(Icons.refresh, size: 20),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _attendancePage(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final count = _shots.length;
-    void capture() => _pick(ImageSource.camera);
+    void capture() => _promptAndPick();
     return PopScope(
       canPop: !_busy,
       child: Scaffold(
-        appBar: AppBar(title: const Text('Attendance photos')),
+        appBar: AppBar(
+          title: Text(_beforePunch ? 'Punch in photos' : 'Attendance photos'),
+          actions: [
+            if (!_beforePunch)
+              IconButton(
+                tooltip: 'View and share uploaded photos',
+                icon: const Icon(Icons.photo_library_outlined),
+                onPressed:
+                    _busy
+                        ? null
+                        : () => Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder:
+                                (_) => const PromoterPhotoGallery(
+                                  attendanceOnly: true,
+                                ),
+                          ),
+                        ),
+              ),
+          ],
+        ),
         body: SafeArea(
           child: ListView(
             padding: const EdgeInsets.all(20),
@@ -378,20 +751,33 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
               Row(
                 children: [
                   Icon(
-                    Icons.check_circle,
-                    color: Colors.green.shade700,
+                    _readyToConfirm ? Icons.check_circle : Icons.photo_camera_outlined,
+                    color: _readyToConfirm ? Colors.green.shade700 : colors.primary,
                     size: 20,
                   ),
                   const SizedBox(width: 8),
-                  Text('Punched in', style: theme.textTheme.titleSmall),
+                  Expanded(
+                    child: Text(
+                      _beforePunch
+                          ? (_readyToConfirm
+                              ? 'Review your photos before punching in'
+                              : _selfieSkipped
+                              ? 'Step 1 of 1: Kiosk photo'
+                              : _needsSelfie
+                              ? 'Step 1 of 2: Presenty photo'
+                              : 'Step 2 of 2: Kiosk photo')
+                          : 'Punched in',
+                      style: theme.textTheme.titleSmall,
+                    ),
+                  ),
                 ],
               ),
-              const SizedBox(height: 20),
-              if (count == 0)
+              const SizedBox(height: 16),
+              if (!_readyToConfirm && (count == 0 || _needsSelfie))
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 20,
-                    vertical: 32,
+                    vertical: 28,
                   ),
                   decoration: BoxDecoration(
                     color: colors.primary.withValues(alpha: 0.05),
@@ -403,73 +789,41 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
                   child: Column(
                     children: [
                       Icon(
-                        Icons.storefront_outlined,
-                        size: 56,
+                        _needsSelfie
+                            ? Icons.face_outlined
+                            : Icons.storefront_outlined,
+                        size: 52,
                         color: colors.primary,
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 12),
                       Text(
-                        'Show your store',
-                        style: theme.textTheme.titleLarge,
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Take a clear photo of your store or kiosk with the display in view.',
+                        _needsSelfie
+                            ? 'Please click a selfie with your kiosk'
+                            : 'Please click the kiosk photo',
+                        style: theme.textTheme.titleMedium,
                         textAlign: TextAlign.center,
                       ),
                     ],
                   ),
                 ),
-              for (final (index, shot) in _shots.indexed)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: Image.memory(
-                      shot.bytes,
-                      width: 56,
-                      height: 56,
-                      fit: BoxFit.cover,
-                      cacheWidth: 160,
-                    ),
+              if (_shots.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    mainAxisSpacing: 12,
+                    crossAxisSpacing: 12,
+                    childAspectRatio: 0.66,
                   ),
-                  title: Text('Store photo ${index + 1}'),
-                  subtitle: Text(
-                    MaterialLocalizations.of(context).formatTimeOfDay(
-                      TimeOfDay.fromDateTime(shot.time.toLocal()),
-                    ),
-                  ),
-                  trailing: IconButton(
-                    tooltip: 'Remove photo',
-                    onPressed:
-                        _busy
-                            ? null
-                            : () => setState(() => _shots.remove(shot)),
-                    icon: const Icon(Icons.close),
-                  ),
+                  itemCount: _shots.length,
+                  itemBuilder:
+                      (context, index) =>
+                          _shotGalleryCard(context, index, _shots[index]),
                 ),
-
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Icon(
-                    Icons.location_on_outlined,
-                    size: 20,
-                    color: colors.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'GPS location and time are saved with each photo.',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 24),
+              ],
+              const SizedBox(height: 20),
               if (_message != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 16),
@@ -490,32 +844,60 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
                     ],
                   ),
                 )
-              else if (count == 0) ...[
-                FilledButton.icon(
-                  onPressed: capture,
-                  icon: const Icon(Icons.photo_camera_outlined),
-                  label: const Text('Take store photo'),
+              else if (!_readyToConfirm)
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: capture,
+                        icon: const Icon(Icons.photo_camera_outlined),
+                        label: Text(
+                          _needsSelfie ? 'Take selfie' : 'Take kiosk photo',
+                        ),
+                      ),
+                    ),
+                    if (_needsSelfie) ...[
+                      const SizedBox(width: 8),
+                      TextButton(
+                        onPressed:
+                            () => setState(() {
+                              _selfieSkipped = true;
+                              _selectedCamera = null;
+                            }),
+                        child: const Text('Skip'),
+                      ),
+                    ],
+                  ],
+                )
+              else
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    FilledButton.icon(
+                      onPressed:
+                          _beforePunch
+                              ? () => Navigator.of(
+                                context,
+                              ).pop(List<AttendancePhoto>.of(_shots))
+                              : _upload,
+                      icon: Icon(
+                        _beforePunch
+                            ? Icons.check_circle_outline
+                            : Icons.cloud_upload_outlined,
+                      ),
+                      label: Text(
+                        _beforePunch
+                            ? 'Confirm & Punch in'
+                            : 'Confirm & Upload photos',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Cancel'),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 8),
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Add photos later'),
-                ),
-              ] else ...[
-                FilledButton.icon(
-                  onPressed: _upload,
-                  icon: const Icon(Icons.cloud_upload_outlined),
-                  label: Text(
-                    count == 1 ? 'Upload 1 photo' : 'Upload $count photos',
-                  ),
-                ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: capture,
-                  icon: const Icon(Icons.add_a_photo_outlined),
-                  label: const Text('Add another photo'),
-                ),
-              ],
             ],
           ),
         ),
@@ -554,6 +936,8 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
                   semanticLabel: 'Photo preview',
                 ),
               ),
+            const SizedBox(height: 12),
+            _cameraSelector(),
             const SizedBox(height: 12),
             Wrap(
               spacing: 12,
@@ -620,11 +1004,11 @@ Uint8List _normalizePhoto(Uint8List original) {
   if (decoded == null)
     throw const FormatException('Image could not be decoded.');
   var photo = images.bakeOrientation(decoded);
-  if (photo.width > 1920 || photo.height > 1920) {
+  if (photo.width > 1080 || photo.height > 1080) {
     photo =
         photo.width >= photo.height
-            ? images.copyResize(photo, width: 1920)
-            : images.copyResize(photo, height: 1920);
+            ? images.copyResize(photo, width: 1080)
+            : images.copyResize(photo, height: 1080);
   }
-  return images.encodeJpg(photo, quality: 88);
+  return images.encodeJpg(photo, quality: 60);
 }

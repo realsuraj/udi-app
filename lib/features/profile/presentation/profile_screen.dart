@@ -400,37 +400,6 @@ class _ProfileScreenState extends State<ProfileScreen>
             label: 'Email',
             value: profile['email']?.toString() ?? 'Not supplied',
           ),
-          if (!offline) ...[
-            const Divider(height: 1, color: Color(0xFFEEE9ED)),
-            const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: () => _openPhotoUpload(profile: false),
-                icon: const Icon(Icons.file_upload_outlined),
-                label: const Text('Upload work photo'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: loackerAccent,
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size.fromHeight(48),
-                ),
-              ),
-            ),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed:
-                    () => Navigator.of(context).push<void>(
-                      MaterialPageRoute(
-                        builder: (_) => const PromoterPhotoGallery(),
-                      ),
-                    ),
-                icon: const Icon(Icons.photo_library_outlined),
-                label: const Text('View photos'),
-              ),
-            ),
-            const SizedBox(height: 6),
-          ],
         ],
       ),
     );

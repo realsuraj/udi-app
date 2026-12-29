@@ -124,11 +124,14 @@ class _LocationConsentDialogState extends State<_LocationConsentDialog>
   bool _recheckPending = false;
   bool _openServices = false;
   String? _message;
+  StreamSubscription<ServiceStatus>? _serviceStatusSubscription;
+
+  bool get _gpsRequired => widget.issue == 'GPS_DISABLED';
 
   @override
   void initState() {
     super.initState();
-    _openServices = widget.issue == 'GPS_DISABLED';
+    _openServices = _gpsRequired;
     _message = switch (widget.issue) {
       'GPS_DISABLED' => 'Turn on location services so attendance can resume.',
       'PRECISE_REQUIRED' =>
@@ -140,10 +143,20 @@ class _LocationConsentDialogState extends State<_LocationConsentDialog>
       _ => null,
     };
     WidgetsBinding.instance.addObserver(this);
+    if (_gpsRequired) {
+      _serviceStatusSubscription = Geolocator.getServiceStatusStream().listen((
+        status,
+      ) {
+        if (status == ServiceStatus.enabled && mounted && !_working) {
+          unawaited(_allowLocation(openSettings: false));
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
+    unawaited(_serviceStatusSubscription?.cancel());
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -277,6 +290,8 @@ class _LocationConsentDialogState extends State<_LocationConsentDialog>
     title: Text(
       widget.issue == null
           ? 'Enable location for attendance?'
+          : _gpsRequired
+          ? 'Turn on location'
           : 'Attendance GPS paused',
       textAlign: TextAlign.center,
       style: const TextStyle(fontSize: 20),
@@ -288,11 +303,14 @@ class _LocationConsentDialogState extends State<_LocationConsentDialog>
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Your location is checked while you are punched in, including overtime, at the interval shown in your profile. '
-            'Tracking stops when you punch out or after 24 hours. '
-            'Kiosk coordinates are needed to verify attendance.',
-            style: TextStyle(fontSize: 14, height: 1.35),
+          Text(
+            _gpsRequired
+                ? 'Location is turned off. Turn on phone location to resume attendance tracking. '
+                    'This reminder will repeat every 1 minute until location is turned on or you punch out.'
+                : 'Your location is checked while you are punched in, including overtime, at the interval shown in your profile. '
+                    'Tracking stops when you punch out or after 24 hours. '
+                    'Kiosk coordinates are needed to verify attendance.',
+            style: const TextStyle(fontSize: 14, height: 1.35),
           ),
           const SizedBox(height: 12),
           const LocationPermissionHint(),
@@ -314,7 +332,7 @@ class _LocationConsentDialogState extends State<_LocationConsentDialog>
             child: TextButton(
               style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
               onPressed: _working ? null : () => Navigator.of(context).pop(),
-              child: const Text('Not now', maxLines: 1),
+              child: Text(_gpsRequired ? 'Close' : 'Not now', maxLines: 1),
             ),
           ),
           const SizedBox(width: 8),

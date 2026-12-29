@@ -28,6 +28,8 @@ flutter build apk --debug
 
 To use a local backend, start the service in `../udi-backend` and pass its reachable address with `--dart-define=API_BASE_URL=...`. For an Android Studio emulator using the host alias, pass `--dart-define=API_BASE_URL=http://10.0.2.2:8080/api/v1`. Sign in with the employee ID and account password issued by the administrator.
 
+For local emulator punch-in testing without GPS, use lutter run --dart-define=API_BASE_URL=http://10.0.2.2:8080/api/v1 --dart-define=EMULATOR=true. This debug-only option uses the assigned kiosk coordinates for the initial punch and skips background GPS tracking. It activates only with a localhost API URL.
+
 The app uses the Java service for authentication, products, sales, profiles, and attendance. For accounts signed in online, it uses saved data during an outage and retries eligible sales and attendance when the connection returns. Sales created from an administrator's access-file catalog keep their CSV import workflow.
 
 ## Offline Access with an admin file

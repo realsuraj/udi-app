@@ -12,18 +12,22 @@ import 'package:promoter_kiosk/features/profile/presentation/promoter_photo_uplo
 import 'package:promoter_kiosk/features/sales/domain/promoter_models.dart';
 
 class _PhotoApi extends ApiClient {
-  _PhotoApi() : super(TokenStore(const FlutterSecureStorage()));
+  _PhotoApi({this.firstKind = 'WORK'})
+    : super(TokenStore(const FlutterSecureStorage()));
+  final String firstKind;
   final previews = <bool>[];
 
   @override
   Future<({List<PromoterPhoto> items, String? nextBefore})> getMyPhotos({
     String? before,
+    String? kind,
   }) async => (
     items: [
       PromoterPhoto.fromJson({
         'id': before ?? 'one',
         'imageUrl': '/photos/${before ?? 'one'}',
-        'kind': before == null ? 'WORK' : 'PROFILE',
+        'kind': before == null ? firstKind : 'PROFILE',
+        'note': 'Store selfie',
         'uploadedAt': '2026-12-15T10:00:00Z',
       }),
     ],
@@ -68,13 +72,16 @@ void main() {
     await tester.tap(find.text('Open punch photo'));
     await tester.pumpAndSettle();
     expect(find.text('Attendance photos'), findsOneWidget);
-    expect(find.text('Take store photo'), findsOneWidget);
+    expect(find.text('Take selfie'), findsOneWidget);
+    expect(find.text('Take kiosk photo'), findsNothing);
+    await tester.tap(find.text('Skip selfie'));
+    await tester.pumpAndSettle();
     expect(find.text('Gallery'), findsNothing);
     expect(find.byType(TextField), findsNothing);
     expect(find.text('Send report'), findsNothing);
     expect(find.textContaining('GPS location'), findsOneWidget);
     expect(find.text('Upload 0 photos'), findsNothing);
-    expect(find.text('Take store photo').hitTestable(), findsOneWidget);
+    expect(find.text('Take kiosk photo').hitTestable(), findsOneWidget);
 
     await tester.tap(find.text('Add photos later'));
     await tester.pumpAndSettle();
@@ -96,6 +103,25 @@ void main() {
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
       isNull,
     );
+  });
+
+  testWidgets('opens a shareable attendance selfie from the gallery', (
+    tester,
+  ) async {
+    final api = _PhotoApi(firstKind: 'PUNCH_IN');
+    await tester.pumpWidget(
+      RepositoryProvider<ApiClient>.value(
+        value: api,
+        child: const MaterialApp(
+          home: PromoterPhotoGallery(attendanceOnly: true),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Store selfie'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Share attendance photo'), findsOneWidget);
+    expect(api.previews, containsAllInOrder([true, false]));
   });
 
   testWidgets('lists uploads, loads another page and opens the full photo', (

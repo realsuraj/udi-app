@@ -5,31 +5,77 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/widgets/share_image_button.dart';
 import '../../sales/domain/promoter_models.dart';
 
 Future<void> showPromoterPhoto(
   BuildContext context,
   String url,
-  String title,
-) => Navigator.of(context).push<void>(
+  String title, {
+  bool shareable = false,
+}) => Navigator.of(context).push<void>(
   MaterialPageRoute(
-    builder:
-        (_) => Scaffold(
-          appBar: AppBar(title: Text(title)),
-          body: SafeArea(
-            child: Center(
-              child: InteractiveViewer(
-                maxScale: 5,
-                child: _PhotoImage(url: url),
-              ),
-            ),
-          ),
-        ),
+    builder: (_) => _PhotoViewer(url: url, title: title, shareable: shareable),
   ),
 );
 
+class _PhotoViewer extends StatefulWidget {
+  const _PhotoViewer({
+    required this.url,
+    required this.title,
+    required this.shareable,
+  });
+
+  final String url;
+  final String title;
+  final bool shareable;
+
+  @override
+  State<_PhotoViewer> createState() => _PhotoViewerState();
+}
+
+class _PhotoViewerState extends State<_PhotoViewer> {
+  late Future<Uint8List> _image = context.read<ApiClient>().promoterPhoto(
+    widget.url,
+  );
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Text(widget.title),
+      actions: [
+        if (widget.shareable)
+          ShareImageButton(
+            label: 'Share attendance photo',
+            fileName: 'UDI-attendance.jpg',
+            load: () => _image,
+          ),
+      ],
+    ),
+    body: SafeArea(
+      child: Center(
+        child: InteractiveViewer(
+          maxScale: 5,
+          child: _PhotoPreview(
+            image: _image,
+            thumbnail: false,
+            retry:
+                () => setState(
+                  () =>
+                      _image = context.read<ApiClient>().promoterPhoto(
+                        widget.url,
+                      ),
+                ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 class PromoterPhotoGallery extends StatefulWidget {
-  const PromoterPhotoGallery({super.key});
+  const PromoterPhotoGallery({super.key, this.attendanceOnly = false});
+  final bool attendanceOnly;
 
   @override
   State<PromoterPhotoGallery> createState() => _PromoterPhotoGalleryState();
@@ -55,12 +101,22 @@ class _PromoterPhotoGalleryState extends State<PromoterPhotoGallery> {
       _error = null;
     });
     try {
-      final page = await api.getMyPhotos(before: more ? _next : null);
+      var cursor = more ? _next : null;
+      final photos = <PromoterPhoto>[];
+      do {
+        final page = await api.getMyPhotos(before: cursor);
+        photos.addAll(
+          page.items.where(
+            (photo) => !widget.attendanceOnly || photo.kind == 'PUNCH_IN',
+          ),
+        );
+        cursor = page.nextBefore;
+      } while (mounted && photos.isEmpty && cursor != null);
       if (!mounted) return;
       setState(() {
         if (!more) _photos.clear();
-        _photos.addAll(page.items);
-        _next = page.nextBefore;
+        _photos.addAll(photos);
+        _next = cursor;
       });
     } catch (_) {
       if (mounted)
@@ -72,7 +128,9 @@ class _PromoterPhotoGalleryState extends State<PromoterPhotoGallery> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('My photos')),
+    appBar: AppBar(
+      title: Text(widget.attendanceOnly ? 'Attendance photos' : 'My photos'),
+    ),
     body: RefreshIndicator(
       onRefresh: _load,
       child: CustomScrollView(
@@ -99,8 +157,12 @@ class _PromoterPhotoGalleryState extends State<PromoterPhotoGallery> {
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
                     onTap:
-                        () =>
-                            showPromoterPhoto(context, photo.url, photo.label),
+                        () => showPromoterPhoto(
+                          context,
+                          photo.url,
+                          photo.label,
+                          shareable: photo.kind == 'PUNCH_IN',
+                        ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -191,15 +253,34 @@ class _PhotoImageState extends State<_PhotoImage> {
   );
 
   @override
+  Widget build(BuildContext context) => _PhotoPreview(
+    image: _image,
+    thumbnail: widget.thumbnail,
+    retry: () => setState(() => _image = _fetch()),
+  );
+}
+
+class _PhotoPreview extends StatelessWidget {
+  const _PhotoPreview({
+    required this.image,
+    required this.thumbnail,
+    required this.retry,
+  });
+
+  final Future<Uint8List> image;
+  final bool thumbnail;
+  final VoidCallback retry;
+
+  @override
   Widget build(BuildContext context) => FutureBuilder<Uint8List>(
-    future: _image,
+    future: image,
     builder: (context, snapshot) {
       if (snapshot.connectionState != ConnectionState.done)
         return const Center(child: CircularProgressIndicator());
       if (snapshot.hasError) return _unavailable();
       return Image.memory(
         snapshot.data!,
-        fit: widget.thumbnail ? BoxFit.cover : BoxFit.contain,
+        fit: thumbnail ? BoxFit.cover : BoxFit.contain,
         errorBuilder: (_, _, _) => _unavailable(),
       );
     },
@@ -207,13 +288,13 @@ class _PhotoImageState extends State<_PhotoImage> {
 
   Widget _unavailable() => Center(
     child:
-        widget.thumbnail
+        thumbnail
             ? const Icon(
               Icons.broken_image_outlined,
               semanticLabel: 'Preview unavailable',
             )
             : TextButton(
-              onPressed: () => setState(() => _image = _fetch()),
+              onPressed: retry,
               child: const Text('Photo unavailable. Retry'),
             ),
   );
