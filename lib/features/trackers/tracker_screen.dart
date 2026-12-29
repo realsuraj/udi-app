@@ -332,7 +332,8 @@ class _TrackerScreenState extends State<TrackerScreen> {
     var nextFullYear = allYear;
     var nextStatus = status;
     var nextMonth = month;
-    final nextSearch = TextEditingController(text: search.text);
+    var nextSearch = search.text;
+    var searchKey = UniqueKey();
     Widget field(
       String title,
       String key,
@@ -386,8 +387,10 @@ class _TrackerScreenState extends State<TrackerScreen> {
                           ),
                         ),
                         const SizedBox(height: 20),
-                        TextField(
-                          controller: nextSearch,
+                        TextFormField(
+                          key: searchKey,
+                          initialValue: nextSearch,
+                          onChanged: (value) => nextSearch = value,
                           textInputAction: TextInputAction.search,
                           decoration: InputDecoration(
                             labelText: 'Search',
@@ -491,7 +494,8 @@ class _TrackerScreenState extends State<TrackerScreen> {
                                 nextBrand = nextCity = nextAsm = '';
                                 nextFullYear = false;
                                 nextStatus = '';
-                                nextSearch.clear();
+                                nextSearch = '';
+                                searchKey = UniqueKey();
                                 nextMonth = DateTime(
                                   DateTime.now().year,
                                   DateTime.now().month,
@@ -512,7 +516,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
         city = nextCity;
         asm = nextAsm;
         status = nextStatus;
-        search.text = nextSearch.text;
+        search.text = nextSearch;
         month = nextMonth;
         if (travel) {
           travelFullYear = nextFullYear;
@@ -522,7 +526,6 @@ class _TrackerScreenState extends State<TrackerScreen> {
       });
       if (reload) load();
     }
-    nextSearch.dispose();
   }
 
   Future<void> open(
@@ -577,7 +580,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
               role: role,
               data: selectedData,
               row: row,
-              month: month,
+              month: selectedTab == 0 ? DateTime.now() : month,
               defaultZone: defaultZone,
               defaultCity: defaultCity,
               canDelete: row != null && canDeleteRow(row),
@@ -911,14 +914,18 @@ class _TrackerScreenState extends State<TrackerScreen> {
 
   List<Map<String, dynamic>> get recentVisits {
     final today = DateUtils.dateOnly(DateTime.now());
-    return homeRows(
-        homeTravel,
-      ).where((row) => !DateTime.parse(row['start']).isAfter(today)).toList()
+    return homeRows(homeTravel)
+        .where(
+          (row) =>
+              !DateTime.parse(row['start']).isAfter(today) &&
+              (row['status'] != 'Planned' ||
+                  DateTime.parse(row['end']).isBefore(today)),
+        )
+        .toList()
       ..sort((a, b) => '${b['start']}'.compareTo('${a['start']}'));
   }
 
   List<Map<String, dynamic>> get upcomingVisits {
-    if (!notificationsEnabled) return [];
     final today = DateUtils.dateOnly(DateTime.now());
     final nextWeek = today.add(const Duration(days: 7));
     return homeRows(homeTravel)
@@ -1021,55 +1028,210 @@ class _TrackerScreenState extends State<TrackerScreen> {
           ...visits,
           ...displays,
         ].where((row) => row['status'] == 'Completed').length;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        sectionTitle(DateFormat('MMMM yyyy').format(now)),
-        if (homeLoading && homeTravel == null)
-          const LinearProgressIndicator()
-        else if (homeError && homeTravel == null)
-          LoackerCard(
-            child: TextButton(
-              onPressed: loadHome,
-              child: const Text('Could not load summary. Retry'),
-            ),
-          )
-        else
-          Row(
-            children: [
-              for (final item in [
-                ('Visits', visits.length, Icons.route_outlined),
-                ('Displays', displays.length, Icons.storefront_outlined),
-                ('Completed', completed, Icons.check_circle_outline),
-              ]) ...[
-                if (item.$1 != 'Visits') const SizedBox(width: 7),
+    final total = visits.length + displays.length;
+    final progress = total == 0 ? 0.0 : completed / total;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFCF102B), Color(0xFF920D29)],
+        ),
+      ),
+      child: DefaultTextStyle.merge(
+        style: const TextStyle(color: Colors.white),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  Icons.calendar_today_outlined,
+                  color: Colors.white,
+                  size: 17,
+                ),
+                const SizedBox(width: 8),
                 Expanded(
-                  child: LoackerCard(
-                    padding: const EdgeInsets.all(10),
+                  child: Text(
+                    DateFormat('MMMM yyyy').format(now),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 16,
+                    ),
+                  ),
+                ),
+                if (total > 0)
+                  Text(
+                    '${(progress * 100).round()}%',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            LinearProgressIndicator(
+              value: progress,
+              minHeight: 6,
+              semanticsLabel: 'Monthly completion',
+              borderRadius: BorderRadius.circular(8),
+              color: Colors.white,
+              backgroundColor: Colors.white24,
+            ),
+            const SizedBox(height: 14),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final item in [
+                  ('Visits', visits.length),
+                  ('Displays', displays.length),
+                  ('Completed', completed),
+                ])
+                  Expanded(
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(item.$3, size: 20, color: loackerAccent),
-                        const SizedBox(height: 5),
                         Text(
                           '${item.$2}',
                           style: const TextStyle(
-                            fontSize: 24,
+                            fontSize: 26,
+                            height: 1.2,
                             fontWeight: FontWeight.w800,
-                            color: _ink,
                           ),
                         ),
                         Text(
                           item.$1,
-                          style: const TextStyle(fontSize: 12, color: _muted),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 12),
                         ),
                       ],
                     ),
                   ),
-                ),
               ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget homeShortcut(bool trip) {
+    final editable = trip ? canEditTravel : canEditVisibility;
+    final label =
+        trip
+            ? (editable ? 'Plan a trip' : 'View visits')
+            : (editable ? 'Add display' : 'View displays');
+    return Material(
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: _line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          if (editable) {
+            open(
+              null,
+              target: trip ? 'travel' : 'visibility',
+              source: trip ? homeTravel : homeVisibility,
+            );
+          } else {
+            selectTab(trip ? 1 : 2);
+          }
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            children: [
+              SizedBox(
+                height: 56,
+                child: TrackerArtwork(travel: trip, banner: true),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    editable ? Icons.add_circle_outline : Icons.arrow_forward,
+                    size: 18,
+                    color: loackerAccent,
+                  ),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: _ink,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget homeVisits({required bool upcoming}) {
+    final entries = upcoming ? upcomingVisits : recentVisits;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 18),
+        sectionTitle(upcoming ? 'Next 7 days' : 'Recent visits'),
+        TrackerPanel(
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: [
+              if (entries.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 22,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        upcoming
+                            ? Icons.event_available_outlined
+                            : Icons.history,
+                        color: _muted,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          upcoming
+                              ? 'No visits planned in the next 7 days.'
+                              : 'No recent visits',
+                          style: const TextStyle(color: _muted),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              for (final (index, row) in entries.take(3).indexed) ...[
+                if (index > 0)
+                  const Divider(height: 1, indent: 16, endIndent: 16),
+                Material(type: MaterialType.transparency, child: visitRow(row)),
+              ],
+              if (entries.length > 3)
+                TextButton(
+                  onPressed:
+                      () =>
+                          upcoming
+                              ? selectTab(1)
+                              : showHomeVisits(notifications: false),
+                  child: Text(
+                    upcoming ? 'Open travel plan' : 'View all visits',
+                  ),
+                ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -1080,50 +1242,47 @@ class _TrackerScreenState extends State<TrackerScreen> {
       physics: const AlwaysScrollableScrollPhysics(),
       padding: loackerPagePadding,
       children: [
-        LoackerCard(
-          padding: const EdgeInsets.all(12),
-          child: LoackerGreeting(
-            name: displayName,
-            compact: true,
-            details: Text(
-              roleLabel,
-              style: const TextStyle(color: _muted, fontSize: 13),
-            ),
-            trailing: IconButton(
-              tooltip: 'Settings',
-              onPressed: () => selectTab(3),
-              icon: const Icon(Icons.settings_outlined, color: loackerAccent),
-            ),
+        LoackerGreeting(
+          name: displayName,
+          compact: true,
+          details: Text(
+            roleLabel,
+            style: const TextStyle(color: _muted, fontSize: 13),
+          ),
+          trailing: IconButton(
+            tooltip: 'Settings',
+            onPressed: () => selectTab(3),
+            icon: const Icon(Icons.settings_outlined, color: loackerAccent),
           ),
         ),
         const SizedBox(height: 14),
-        homeSummary(),
-        const SizedBox(height: 16),
-        sectionTitle('Recent visits'),
-        LoackerCard(
-          padding: EdgeInsets.zero,
-          child: Column(
-            children: [
-              if (recentVisits.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    homeLoading
-                        ? 'Loading visits…'
-                        : homeError
-                        ? 'Unable to load visits.'
-                        : 'No recent visits',
-                  ),
-                ),
-              for (final row in recentVisits.take(3)) visitRow(row),
-              if (recentVisits.length > 3)
-                TextButton(
-                  onPressed: () => showHomeVisits(notifications: false),
-                  child: const Text('View all visits'),
-                ),
-            ],
+        if (homeLoading && homeTravel == null) const LinearProgressIndicator(),
+        if (homeError)
+          TextButton.icon(
+            onPressed: loadHome,
+            icon: const Icon(Icons.refresh),
+            label: Text(
+              homeTravel == null
+                  ? 'Could not load summary. Retry'
+                  : 'Could not refresh. Retry',
+            ),
           ),
-        ),
+        if (homeTravel != null) ...[
+          homeSummary(),
+          const SizedBox(height: 12),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: homeShortcut(true)),
+                const SizedBox(width: 10),
+                Expanded(child: homeShortcut(false)),
+              ],
+            ),
+          ),
+          homeVisits(upcoming: true),
+          homeVisits(upcoming: false),
+        ],
       ],
     ),
   );
@@ -1552,7 +1711,8 @@ class _TrackerScreenState extends State<TrackerScreen> {
                       ? null
                       : () => showHomeVisits(notifications: true),
               icon: Badge(
-                isLabelVisible: upcomingVisits.isNotEmpty,
+                isLabelVisible:
+                    notificationsEnabled && upcomingVisits.isNotEmpty,
                 label: Text('${upcomingVisits.length}'),
                 child: const Icon(Icons.notifications_none_rounded),
               ),

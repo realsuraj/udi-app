@@ -93,7 +93,7 @@ class TrackerHero extends StatelessWidget {
                 SizedBox(
                   width: 78,
                   height: 52,
-                  child: _TrackerArtwork(travel: travel, banner: true),
+                  child: TrackerArtwork(travel: travel, banner: true),
                 ),
               ],
             ],
@@ -204,7 +204,7 @@ class TrackerEmptyCard extends StatelessWidget {
         SizedBox(
           width: 168,
           height: 86,
-          child: _TrackerArtwork(travel: travel),
+          child: TrackerArtwork(travel: travel),
         ),
         const SizedBox(height: 5),
         Text(
@@ -230,8 +230,8 @@ class TrackerEmptyCard extends StatelessWidget {
   );
 }
 
-class _TrackerArtwork extends StatelessWidget {
-  const _TrackerArtwork({required this.travel, this.banner = false});
+class TrackerArtwork extends StatelessWidget {
+  const TrackerArtwork({super.key, required this.travel, this.banner = false});
 
   final bool travel;
   final bool banner;

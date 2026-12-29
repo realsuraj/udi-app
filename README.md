@@ -26,7 +26,7 @@ Online sign-in is the default. IDE launches and new APK builds use `https://back
 flutter build apk --debug
 ```
 
-To use a local backend, start the service in `../java-backend` and pass its reachable address with `--dart-define=API_BASE_URL=...`. For an Android Studio emulator using the host alias, pass `--dart-define=API_BASE_URL=http://10.0.2.2:8080/api/v1`. Sign in with the employee ID and account password issued by the administrator.
+To use a local backend, start the service in `../udi-backend` and pass its reachable address with `--dart-define=API_BASE_URL=...`. For an Android Studio emulator using the host alias, pass `--dart-define=API_BASE_URL=http://10.0.2.2:8080/api/v1`. Sign in with the employee ID and account password issued by the administrator.
 
 The app uses the Java service for authentication, products, sales, profiles, and attendance. For accounts signed in online, it uses saved data during an outage and retries eligible sales and attendance when the connection returns. Sales created from an administrator's access-file catalog keep their CSV import workflow.
 
