@@ -14,8 +14,8 @@ class AuthRepositoryImpl implements AuthRepository {
   });
   final ApiClient api;
   final TokenStore tokens;
-  final OfflineAccessService offlineAccess;
-  final AttendanceTrackingService attendance;
+  final OfflineAccessService? offlineAccess;
+  final AttendanceTrackingService? attendance;
 
   bool _requiresPasswordChange = false;
   @override
@@ -28,7 +28,7 @@ class AuthRepositoryImpl implements AuthRepository {
       final accessId = await tokens.importedAccessId();
       if (ownerId != null &&
           accessId != null &&
-          await offlineAccess.hasAccess(ownerId, accessId))
+          await offlineAccess?.hasAccess(ownerId, accessId) == true)
         return true;
       await tokens.clear();
       return false;
@@ -60,7 +60,8 @@ class AuthRepositoryImpl implements AuthRepository {
       if (error is DioException && error.response?.statusCode == 401)
         await tokens.clear();
       final status = error is DioException ? error.response?.statusCode : null;
-      if (access != null &&
+      if (offlineAccess != null &&
+          access != null &&
           access.isNotEmpty &&
           (status == null || status >= 500)) {
         _requiresPasswordChange = await tokens.passwordChangeRequired();
@@ -72,7 +73,10 @@ class AuthRepositoryImpl implements AuthRepository {
 
   @override
   Future<void> signInWithAccessFile(List<int> bytes, String password) async {
-    final package = await offlineAccess.importFile(bytes, password);
+    final service = offlineAccess;
+    if (service == null)
+      throw UnsupportedError("Offline access is unavailable.");
+    final package = await service.importFile(bytes, password);
     final profile = package['profile'] as Map;
     await tokens.clear();
     await tokens.beginOfflineSession(
@@ -102,7 +106,8 @@ class AuthRepositoryImpl implements AuthRepository {
   Future<void> _cacheOnlineProfile() async {
     try {
       final ownerId = await tokens.userId();
-      if (ownerId != null) await offlineAccess.cacheOnlineProfile(api, ownerId);
+      if (ownerId != null)
+        await offlineAccess?.cacheOnlineProfile(api, ownerId);
     } catch (_) {}
   }
 
@@ -128,7 +133,7 @@ class AuthRepositoryImpl implements AuthRepository {
 
   @override
   Future<void> signOut() async {
-    if (await tokens.role() == 'PROMOTER') await attendance.punchOut();
+    if (await tokens.role() == 'PROMOTER') await attendance?.punchOut();
     final refresh = await tokens.refreshToken();
     if (!await tokens.isOfflineSession() && refresh != null) {
       try {

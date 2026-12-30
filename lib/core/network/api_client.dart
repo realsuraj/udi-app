@@ -13,11 +13,15 @@ import '../../features/sales/domain/promoter_models.dart';
 class ApiClient {
   static const _defaultBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'https://backenduidadmin.udiservice.com/api/v1',
+    defaultValue:
+        kIsWeb ? '/api/v1' : 'https://backenduidadmin.udiservice.com/api/v1',
   );
   static const _emulatorGpsRequested = bool.fromEnvironment('EMULATOR');
 
-  ApiClient(this._tokens, {String baseUrl = _defaultBaseUrl})
+  ApiClient(TokenStore tokens, {String baseUrl = _defaultBaseUrl})
+    : this._(tokens, kIsWeb ? Uri.base.resolve(baseUrl).toString() : baseUrl);
+
+  ApiClient._(this._tokens, String baseUrl)
     : _baseUrl = baseUrl,
       _dio = Dio(
         BaseOptions(

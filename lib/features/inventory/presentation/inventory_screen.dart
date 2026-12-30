@@ -1,8 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 
@@ -42,7 +42,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
           _inventory = _sync.read();
         });
     });
-    unawaited(_refresh());
+    if (!kIsWeb) unawaited(_refresh());
     _scheduleRefresh = Timer.periodic(const Duration(minutes: 1), (_) {
       if (mounted) unawaited(_refresh());
     });
@@ -103,9 +103,13 @@ class _InventoryScreenState extends State<InventoryScreen> {
     );
     if (!mounted || saved != true) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Inventory saved on this phone.')),
+      const SnackBar(
+        content: Text(
+          kIsWeb ? 'Inventory saved.' : 'Inventory saved on this phone.',
+        ),
+      ),
     );
-    await _refresh();
+    if (!kIsWeb) await _refresh();
   }
 
   @override

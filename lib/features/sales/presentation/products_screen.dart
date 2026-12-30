@@ -1,5 +1,7 @@
 import 'dart:async';
+import '../../../core/network/api_client.dart';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -57,6 +59,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
   }
 
   Future<List<Product>> _load() async {
+    if (kIsWeb) return context.read<ApiClient>().getProducts();
     final sharedQueue = context.read<SalesOrders?>()?.queue;
     final ownerId = await context.read<TokenStore>().userId();
     if (ownerId == null) return [];

@@ -1,5 +1,6 @@
 // ignore_for_file: deprecated_member_use
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'dart:async';
 import 'dart:io';
@@ -22,6 +23,7 @@ import '../features/authentication/presentation/login_screen.dart';
 import '../features/authentication/presentation/offline_access_dialog.dart';
 import '../features/authentication/presentation/password_change_screen.dart';
 import '../features/sales/presentation/sales_screen.dart';
+import '../features/sales/presentation/web_sales_screen.dart';
 import '../features/sales/presentation/sales_history_screen.dart';
 import '../features/sales/presentation/products_screen.dart';
 import '../features/inventory/presentation/inventory_screen.dart';
@@ -36,13 +38,33 @@ const _lightBlue = Color(0xFFFFE5E0);
 const _text = Color(0xFF192134);
 const _border = Color(0xFFEADBD5);
 
-class PromoterApp extends StatefulWidget {
+class PromoterApp extends StatelessWidget {
   const PromoterApp({super.key});
+
   @override
-  State<PromoterApp> createState() => _PromoterAppState();
+  Widget build(BuildContext context) {
+    if (kIsWeb) {
+      final size = MediaQuery.sizeOf(context);
+      if (size.shortestSide >= 600 || size.longestSide > 1000) {
+        return const MaterialApp(
+          debugShowCheckedModeBanner: false,
+          home: Scaffold(
+            body: Center(child: Text('Open this app in a phone-sized window.')),
+          ),
+        );
+      }
+    }
+    return const _SessionApp();
+  }
 }
 
-class _PromoterAppState extends State<PromoterApp> {
+class _SessionApp extends StatefulWidget {
+  const _SessionApp();
+  @override
+  State<_SessionApp> createState() => _PromoterAppState();
+}
+
+class _PromoterAppState extends State<_SessionApp> {
   late final GoRouter _router;
   late final _UpdateBackButtonDispatcher _backButtonDispatcher;
   late final AuthCubit _authCubit;
@@ -64,8 +86,8 @@ class _PromoterAppState extends State<PromoterApp> {
   @override
   void initState() {
     super.initState();
-    _updates = Platform.isAndroid ? GitHubAppUpdates() : null;
-    _installedVersion = AppVersion.installed();
+    _updates = !kIsWeb && Platform.isAndroid ? GitHubAppUpdates() : null;
+    _installedVersion = kIsWeb ? Future.value(null) : AppVersion.installed();
     _backButtonDispatcher = _UpdateBackButtonDispatcher(
       () => _pendingUpdate != null,
     );
@@ -73,8 +95,8 @@ class _PromoterAppState extends State<PromoterApp> {
       AuthRepositoryImpl(
         api: context.read<ApiClient>(),
         tokens: context.read<TokenStore>(),
-        offlineAccess: context.read<OfflineAccessService>(),
-        attendance: context.read<AttendanceTrackingService>(),
+        offlineAccess: kIsWeb ? null : context.read<OfflineAccessService>(),
+        attendance: kIsWeb ? null : context.read<AttendanceTrackingService>(),
       ),
     );
     final tokens = context.read<TokenStore>();
@@ -151,11 +173,17 @@ class _PromoterAppState extends State<PromoterApp> {
               routes: [
                 GoRoute(
                   path: '/sales',
-                  builder: (context, state) => const SalesScreen(),
+                  builder:
+                      (context, state) =>
+                          kIsWeb ? const WebSalesScreen() : const SalesScreen(),
                 ),
                 GoRoute(
                   path: '/history',
-                  builder: (context, state) => const SalesHistoryScreen(),
+                  builder:
+                      (context, state) =>
+                          kIsWeb
+                              ? const WebSalesScreen(history: true)
+                              : const SalesHistoryScreen(),
                 ),
               ],
             ),
@@ -196,7 +224,7 @@ class _PromoterAppState extends State<PromoterApp> {
                   path: '/profile',
                   builder:
                       (context, state) => ProfileScreen(
-                        installedVersion: _installedVersion,
+                        installedVersion: kIsWeb ? null : _installedVersion,
                         onCheckForUpdates:
                             _updates == null
                                 ? null
@@ -213,6 +241,7 @@ class _PromoterAppState extends State<PromoterApp> {
       _router.refresh();
       unawaited(_processPendingSharedFile());
     });
+    if (kIsWeb) return;
     _shareSubscription = ReceiveSharingIntent.instance.getMediaStream().listen(
       _handleSharedFiles,
     );

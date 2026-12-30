@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/network/api_client.dart';
@@ -43,6 +44,7 @@ class _ProfileScreenState extends State<ProfileScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _data = _load();
+    if (kIsWeb) return;
     unawaited(_refreshOnline());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_restorePhotoPicker());
@@ -71,7 +73,7 @@ class _ProfileScreenState extends State<ProfileScreen>
   }
 
   Future<void> _refreshOnline({bool refreshProfile = true}) async {
-    if (_refreshingOnline) return;
+    if (kIsWeb || _refreshingOnline) return;
     final tokens = context.read<TokenStore>();
     final api = context.read<ApiClient>();
     _refreshingOnline = true;
@@ -101,6 +103,11 @@ class _ProfileScreenState extends State<ProfileScreen>
   }
 
   Future<Map<String, Object?>> _load() async {
+    if (kIsWeb)
+      return {
+        'profile':
+            (await context.read<ApiClient>().getPromoterProfile()).toJson(),
+      };
     final tokens = context.read<TokenStore>();
     final ownerId = await tokens.userId();
     if (ownerId == null)
@@ -254,10 +261,11 @@ class _ProfileScreenState extends State<ProfileScreen>
       );
       if (updated == null || !mounted) return;
       if (await tokens.userId() != ownerId) return;
-      await (await OfflineSalesQueue.open()).saveProfile(
-        ownerId,
-        updated.toJson(),
-      );
+      if (!kIsWeb)
+        await (await OfflineSalesQueue.open()).saveProfile(
+          ownerId,
+          updated.toJson(),
+        );
       if (!mounted) return;
       _reload();
       ScaffoldMessenger.of(
@@ -292,7 +300,9 @@ class _ProfileScreenState extends State<ProfileScreen>
               _ProfilePhoto(
                 url: offline ? null : profile['profilePhotoUrl'] as String?,
                 onChange:
-                    offline ? null : () => _openPhotoUpload(profile: true),
+                    kIsWeb || offline
+                        ? null
+                        : () => _openPhotoUpload(profile: true),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -405,10 +415,8 @@ class _ProfileScreenState extends State<ProfileScreen>
     );
   }
 
-  Widget _settingsCard() => LoackerCard(
-    padding: EdgeInsets.zero,
-    child: _settingsContents(),
-  );
+  Widget _settingsCard() =>
+      LoackerCard(padding: EdgeInsets.zero, child: _settingsContents());
 
   Widget _settingsContents() => Material(
     type: MaterialType.transparency,
@@ -422,26 +430,28 @@ class _ProfileScreenState extends State<ProfileScreen>
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
           ),
         ),
-        _settingTile(
-          Icons.file_upload_outlined,
-          'Import access file',
-          _importAccessFile,
-        ),
-        _settingTile(
-          Icons.file_download_outlined,
-          'Export sales',
-          () => _export(ExportDataType.sales),
-        ),
-        _settingTile(
-          Icons.location_on_outlined,
-          'Export presence',
-          () => _export(ExportDataType.presence),
-        ),
-        _settingTile(
-          Icons.archive_outlined,
-          'Export all',
-          () => _export(ExportDataType.all),
-        ),
+        if (!kIsWeb) ...[
+          _settingTile(
+            Icons.file_upload_outlined,
+            'Import access file',
+            _importAccessFile,
+          ),
+          _settingTile(
+            Icons.file_download_outlined,
+            'Export sales',
+            () => _export(ExportDataType.sales),
+          ),
+          _settingTile(
+            Icons.location_on_outlined,
+            'Export presence',
+            () => _export(ExportDataType.presence),
+          ),
+          _settingTile(
+            Icons.archive_outlined,
+            'Export all',
+            () => _export(ExportDataType.all),
+          ),
+        ],
         if (widget.installedVersion case final installedVersion?)
           FutureBuilder<AppVersion?>(
             future: installedVersion,
@@ -500,6 +510,13 @@ class _ProfileScreenState extends State<ProfileScreen>
     child: FutureBuilder<Map<String, Object?>>(
       future: _data,
       builder: (context, snapshot) {
+        if (kIsWeb && snapshot.hasError)
+          return Center(
+            child: TextButton(
+              onPressed: _reload,
+              child: const Text("Could not load profile. Retry"),
+            ),
+          );
         if (snapshot.hasError)
           return const Center(
             child: Text(

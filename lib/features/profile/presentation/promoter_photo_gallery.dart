@@ -256,7 +256,11 @@ class _PhotoImageState extends State<_PhotoImage> {
   Widget build(BuildContext context) => _PhotoPreview(
     image: _image,
     thumbnail: widget.thumbnail,
-    retry: () => setState(() => _image = _fetch()),
+    retry: () {
+      setState(() {
+        _image = _fetch();
+      });
+    },
   );
 }
 

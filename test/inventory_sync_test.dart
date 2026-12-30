@@ -9,6 +9,7 @@ import 'package:promoter_kiosk/features/inventory/data/inventory_counts.dart';
 import 'package:promoter_kiosk/features/inventory/data/inventory_sync.dart';
 import 'package:promoter_kiosk/features/inventory/domain/inventory.dart';
 import 'package:promoter_kiosk/features/sales/data/offline_sales_queue.dart';
+import 'package:promoter_kiosk/features/sales/domain/models.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _Tokens extends TokenStore {
@@ -30,6 +31,9 @@ class _Api extends ApiClient {
   final attempts = <String>[];
   final accepted = <String>{};
   int stock = 20;
+
+  @override
+  Future<List<Product>> getProducts() async => const [];
 
   @override
   Future<InventorySnapshot> getInventory({String? ownerId}) async {
@@ -133,6 +137,41 @@ void main() {
       ),
     );
   }
+
+  test(
+    'online counts go straight to the API and never queue on failure',
+    () async {
+      await sync.close();
+      sync = InventorySync(
+        queue: null,
+        api: api,
+        tokens: tokens,
+        onKioskStockChanged: () {},
+      );
+      await saveCount();
+      expect(api.stock, 14);
+      expect((await sync.read()).entries, isEmpty);
+      final product = (await sync.read()).snapshot!.products.single;
+      api.offline = true;
+      await expectLater(
+        sync.stage(
+          'promoter',
+          InventoryCount(
+            id: 'failed',
+            locationId: 'loc',
+            product: product,
+            balance: InventoryBalance.loose,
+            quantity: 10,
+          ),
+        ),
+        throwsA(isA<DioException>()),
+      );
+      api.offline = false;
+      await sync.synchronize();
+      expect(api.attempts, ['same-request', 'failed']);
+      expect(api.stock, 14);
+    },
+  );
 
   test('upgrading SQLite from version 17 keeps saved app data', () async {
     await storage.saveSnapshot('promoter', 'retained', {'value': 42});
