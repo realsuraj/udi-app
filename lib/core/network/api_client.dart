@@ -5,10 +5,10 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import '../security/token_store.dart';
-import '../../features/authentication/domain/auth_tokens.dart';
-import '../../features/inventory/domain/inventory.dart';
-import '../../features/sales/domain/models.dart';
-import '../../features/sales/domain/promoter_models.dart';
+import '../../shared/features/authentication/domain/auth_tokens.dart';
+import '../../modules/pick_and_mix/features/inventory/domain/inventory.dart';
+import '../../modules/pick_and_mix/features/sales/domain/models.dart';
+import '../../modules/pick_and_mix/features/sales/domain/promoter_models.dart';
 
 class ApiClient {
   static const _defaultBaseUrl = String.fromEnvironment(

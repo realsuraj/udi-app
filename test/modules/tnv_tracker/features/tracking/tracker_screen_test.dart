@@ -1,0 +1,269 @@
+import 'dart:io';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart';
+import 'package:promoter_kiosk/core/network/api_client.dart';
+import 'package:promoter_kiosk/core/security/token_store.dart';
+import 'package:promoter_kiosk/modules/tnv_tracker/features/tracking/presentation/tracker_screen.dart';
+import 'package:promoter_kiosk/modules/tnv_tracker/features/tracking/data/india_locations.dart';
+import 'package:promoter_kiosk/modules/tnv_tracker/features/tracking/presentation/india_location_fields.dart';
+
+class _Tokens extends TokenStore {
+  _Tokens(this.currentRole) : super(const FlutterSecureStorage());
+  final String currentRole;
+
+  @override
+  Future<String> role() async => currentRole;
+
+  @override
+  Future<String?> lastLoginName() async => 'Test User';
+
+  @override
+  Future<String?> userId() async => null;
+}
+
+class _Api extends ApiClient {
+  _Api(super.tokens);
+
+  @override
+  Future<Map<String, dynamic>> tracker(String tracker, int year) async {
+    final travel = tracker == 'travel';
+    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    return {
+      'zoneStates': {
+        'WEST01': ['MH', 'GJ'],
+        'NORTH04': ['DL'],
+      },
+      'people': [
+        {'id': 'asm-1', 'name': 'Test ASM'},
+      ],
+      'masters': {
+        'brands': ['Loacker'],
+        'stores': [
+          {'name': 'Central Store', 'city': 'Mumbai'},
+        ],
+      },
+      'rows': [
+        {
+          'serial': 1,
+          'revision': 1,
+          'asmId': 'asm-1',
+          'asmName': 'Test ASM',
+          'city': 'Mumbai',
+          'start': today,
+          'end': today,
+          'status': 'Planned',
+          if (travel) 'purpose': 'Retail visit',
+          if (!travel) ...{
+            'brand': 'Loacker',
+            'store': 'Central Store',
+            'displayType': 'Gondola',
+            'hasPhoto': false,
+          },
+        },
+      ],
+    };
+  }
+}
+
+Future<void> _open(WidgetTester tester, String role) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = const Size(360, 780);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  addTearDown(tester.view.resetPhysicalSize);
+  final tokens = _Tokens(role);
+  await tester.pumpWidget(
+    MultiRepositoryProvider(
+      providers: [
+        RepositoryProvider<TokenStore>.value(value: tokens),
+        RepositoryProvider<ApiClient>.value(value: _Api(tokens)),
+      ],
+      child: MaterialApp(
+        theme: ThemeData(fontFamily: 'Roboto'),
+        home: const TrackerScreen(),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    final configFile = File('.dart_tool/package_config.json').absolute;
+    final config =
+        jsonDecode(await configFile.readAsString()) as Map<String, dynamic>;
+    final flutter = (config['packages'] as List)
+        .cast<Map<String, dynamic>>()
+        .firstWhere((package) => package['name'] == 'flutter');
+    final root = configFile.uri
+        .resolve('${flutter['rootUri']}/')
+        .resolve('../../bin/cache/artifacts/material_fonts/');
+    final loader = FontLoader('Roboto');
+    for (final weight in ['regular', 'medium', 'bold']) {
+      loader.addFont(
+        File.fromUri(
+          root.resolve('roboto-$weight.ttf'),
+        ).readAsBytes().then(ByteData.sublistView),
+      );
+    }
+    await loader.load();
+  });
+  testWidgets('Small phone can scroll Home and start a trip', (tester) async {
+    await _open(tester, 'ASM');
+    tester.view.physicalSize = const Size(320, 568);
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, -250));
+    await tester.pumpAndSettle();
+    expect(find.text('Mumbai'), findsOneWidget);
+    expect(find.text('Recent visits'), findsOneWidget);
+    await tester.drag(find.byType(ListView), const Offset(0, 250));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Plan a trip'));
+    await tester.pumpAndSettle();
+    expect(find.text('Save trip'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'ASM sees a phone-friendly travel agenda and can switch to visibility',
+    (tester) async {
+      await _open(tester, 'ASM');
+      expect(find.text('Next 7 days'), findsOneWidget);
+      expect(find.text('Mumbai'), findsOneWidget);
+      expect(find.text('Plan a trip'), findsOneWidget);
+      expect(find.text('Add display'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.text('Visit'));
+      await tester.pumpAndSettle();
+      expect(find.text('Travel Plan'), findsOneWidget);
+      expect(find.text('Mumbai'), findsOneWidget);
+      expect(find.byTooltip('Plan a trip'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      Future<void> filter(bool reset) async {
+        await tester.tap(
+          find.byTooltip(reset ? 'Filters applied' : 'Filters and search'),
+        );
+        await tester.pumpAndSettle();
+        if (reset) {
+          await tester.ensureVisible(find.text('Reset filters'));
+          await tester.tap(find.text('Reset filters'));
+        } else {
+          await tester.enterText(find.byType(TextField).first, 'Missing city');
+        }
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Apply filters'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Apply filters'));
+      }
+
+      await filter(false);
+      await tester.pumpAndSettle();
+      expect(find.text('No trips found'), findsOneWidget);
+      await filter(true);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Store'));
+      await tester.pumpAndSettle();
+      expect(find.text('Store Visibility'), findsOneWidget);
+      expect(find.text('Central Store'), findsOneWidget);
+      expect(find.byTooltip('Add visibility'), findsOneWidget);
+      await filter(false);
+      await tester.pumpAndSettle();
+      expect(find.text('No store visibility found'), findsOneWidget);
+      expect(find.text('Central Store'), findsNothing);
+      await filter(true);
+      await tester.pumpAndSettle();
+      expect(find.text('Central Store'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('store manager sees assigned display agenda and editor', (
+    tester,
+  ) async {
+    await _open(tester, 'BRAND_MANAGER');
+    expect(find.text('View visits'), findsOneWidget);
+    await tester.tap(find.text('Store'));
+    await tester.pumpAndSettle();
+    expect(find.text('Central Store'), findsOneWidget);
+    expect(find.text('Test ASM'), findsOneWidget);
+    expect(find.text('Travel'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.runAsync(() async {
+      final states = await IndiaLocations.states();
+      expect(states.any((state) => state['name'] == 'Maharashtra'), isTrue);
+      expect(await IndiaLocations.cities('MH'), contains('Mumbai'));
+    });
+    await tester.tap(find.byTooltip('Add visibility'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add display'), findsOneWidget);
+    expect(find.text('Save display'), findsOneWidget);
+    expect(find.text('Outlet name'), findsOneWidget);
+    expect(find.text('State / UT'), findsNothing);
+    expect(find.text('Zone'), findsOneWidget);
+    expect(find.text('City'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('zone and city searches accept suggestions and typed cities', (
+    tester,
+  ) async {
+    await tester.runAsync(IndiaLocations.allCities);
+    final form = GlobalKey<FormState>();
+    var city = '';
+    var zone = '';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Form(
+            key: form,
+            child: IndiaLocationFields(
+              value: '',
+              existing: const {
+                'WEST01': ['Mumbai, Maharashtra'],
+              },
+              onChanged: (value) => city = value,
+              zone: '',
+              onZoneChanged: (value) => zone = value,
+              zoneStates: const {
+                'WEST01': ['MH', 'GJ'],
+                'NORTH04': ['DL'],
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.first, 'west01');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('WEST01'));
+    await tester.pumpAndSettle();
+    expect(zone, 'WEST01');
+    await tester.enterText(fields.last, 'Mumb');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mumbai'));
+    await tester.pumpAndSettle();
+    expect(city, 'Mumbai, Maharashtra');
+    await tester.enterText(fields.last, 'New Township');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Maharashtra'));
+    await tester.pumpAndSettle();
+    expect(city, 'New Township, Maharashtra');
+    expect(form.currentState!.validate(), isTrue);
+    await tester.enterText(fields.first, 'north04');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('NORTH04'));
+    await tester.pumpAndSettle();
+    expect(zone, 'NORTH04');
+    expect(city, isEmpty);
+    await tester.enterText(fields.last, 'Mumb');
+    await tester.pumpAndSettle();
+    expect(find.text('Mumbai'), findsNothing);
+  });
+}

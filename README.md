@@ -1,5 +1,19 @@
 # Promoter Kiosk Flutter App
 
+## Flutter architecture
+
+The mobile and web builds share `lib/main.dart`. Startup lives in `app/bootstrap.dart`. The router in `app/router/` handles session redirects and delegates routes to each module.
+
+| Module | Landing route | Responsibility |
+| --- | --- | --- |
+| Pick & Mix | `/sales` | Sales, attendance, inventory and promoter navigation |
+| Finance | `/finance` | Finance employees see the existing admin web workspace instructions |
+| TNV Tracker | `/trackers` | Tracker dashboard and location selection |
+
+Place new feature code under `lib/modules/<module>/features/<feature>/`. Keep business rules and repository contracts in `domain/`, persistence and API implementations in `data/`, and pages, widgets and BLoCs in `presentation/`. Mirror feature paths under `test/`. Authentication, profile and reusable widgets live under `shared/`. Platform adapters and infrastructure live under `core/`.
+
+Pick & Mix selects mobile or web sales pages at the route boundary. Web runs in a phone-sized window and does not open the mobile offline queue. Run `flutter test` for the VM suite and `flutter test --platform chrome test/web_app_test.dart` for the browser flow.
+
 ## Install or update on Android
 
 Download [Promoter-Presence.apk](https://github.com/realsuraj/promoter_app/releases/latest/download/Promoter-Presence.apk) and open it on your Android device. If prompted, allow installation from the browser or file manager that opened the APK. Existing users can install the GitHub APK over the copy distributed from this workstation and keep their app data.
@@ -65,7 +79,7 @@ Precise **Allow all the time** location and notifications must be enabled. Minim
 
 The phone records GPS at the interval assigned by the administrator. Saved records are viewed in Promoter Presence. The mobile app can still export presence CSV files with `presence_status` and `distance_meters` for offline transfer.
 
-Regression checks: `flutter test test/offline_storage_test.dart test/access_file_test.dart test/promoter_models_test.dart`; Android service tests: `cd android` then `./gradlew :app:testDebugUnitTest`.
+Regression checks: `flutter test test/modules/pick_and_mix/features/sales/offline_storage_test.dart test/shared/features/authentication/access_file_test.dart test/modules/pick_and_mix/features/sales/promoter_models_test.dart`; Android service tests: `cd android` then `./gradlew :app:testDebugUnitTest`.
 
 ## Attendance updates
 
@@ -73,6 +87,6 @@ Shift calculations use the assigned IANA time zone, including overnight shifts a
 
 Offline access-file sessions save fixes locally and require administrator CSV import. Live admin updates require online sign-in, a reachable API, configured kiosk coordinates, location consent, precise background permission and notifications. Force-stop and manufacturer battery restrictions can interrupt collection, and missing intervals remain visible.
 
-Attendance checks passed with `flutter test test/attendance_permission_test.dart test/shift_schedule_test.dart test/promoter_models_test.dart test/offline_storage_test.dart` and Android service/uploader tests. The broader pre-existing layout and access-file tests still contain outdated branding and fixture assumptions.
+Attendance checks passed with `flutter test test/modules/pick_and_mix/features/attendance/attendance_permission_test.dart test/modules/pick_and_mix/features/attendance/shift_schedule_test.dart test/modules/pick_and_mix/features/sales/promoter_models_test.dart test/modules/pick_and_mix/features/sales/offline_storage_test.dart` and Android service/uploader tests. The broader pre-existing layout and access-file tests still contain outdated branding and fixture assumptions.
 
 Mobile database version 13 links saved GPS fixes and punches to attendance days. Presence CSV exports group linked evidence under its assigned work date and include raw fixes for administrator verification. Existing offline records remain available across upgrades.

@@ -1,11 +1,11 @@
 // ignore_for_file: deprecated_member_use
 
-import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/material.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
-import '../core/widgets/loacker_brand.dart';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
@@ -15,28 +15,13 @@ import '../core/security/token_store.dart';
 import '../core/updates/app_update_dialog.dart';
 import '../core/updates/app_version.dart';
 import '../core/updates/github_app_updates.dart';
-import '../features/attendance/data/attendance_tracking_service.dart';
-import '../features/authentication/data/offline_access_service.dart';
-import '../features/authentication/data/repositories/auth_repository_impl.dart';
-import '../features/authentication/presentation/bloc/auth_cubit.dart';
-import '../features/authentication/presentation/login_screen.dart';
-import '../features/authentication/presentation/offline_access_dialog.dart';
-import '../features/authentication/presentation/password_change_screen.dart';
-import '../features/sales/presentation/sales_screen.dart';
-import '../features/sales/presentation/web_sales_screen.dart';
-import '../features/sales/presentation/sales_history_screen.dart';
-import '../features/sales/presentation/products_screen.dart';
-import '../features/inventory/presentation/inventory_screen.dart';
-import '../features/profile/presentation/profile_screen.dart';
-import '../features/navigation/promoter_navigation.dart';
-import '../features/trackers/tracker_screen.dart';
-import '../features/authentication/presentation/employee_screen.dart';
-
-const _navy = Color(0xFF192134);
-const _blue = Color(0xFFC91622);
-const _lightBlue = Color(0xFFFFE5E0);
-const _text = Color(0xFF192134);
-const _border = Color(0xFFEADBD5);
+import '../modules/pick_and_mix/features/attendance/data/attendance_tracking_service.dart';
+import '../shared/features/authentication/data/offline_access_service.dart';
+import '../shared/features/authentication/data/repositories/auth_repository_impl.dart';
+import '../shared/features/authentication/presentation/bloc/auth_cubit.dart';
+import '../shared/features/authentication/presentation/offline_access_dialog.dart';
+import 'router/app_router.dart';
+import 'theme/app_theme.dart';
 
 class PromoterApp extends StatelessWidget {
   const PromoterApp({super.key});
@@ -101,141 +86,12 @@ class _PromoterAppState extends State<_SessionApp> {
     );
     final tokens = context.read<TokenStore>();
     unawaited(_authCubit.restoreSession());
-    _router = GoRouter(
-      initialLocation: '/',
-      redirect: (context, state) async {
-        final auth = _authCubit.state;
-        final location = state.matchedLocation;
-        if (auth.isLoading && location == '/login') return null;
-        if (auth.status == AuthStatus.initial || auth.isLoading) {
-          return location == '/' ? null : '/';
-        }
-        if (!auth.isAuthenticated) {
-          return location == '/login' ? null : '/login';
-        }
-        final offlineSession = await tokens.isOfflineSession();
-        if (offlineSession && location == '/login') return '/sales';
-        if (auth.requiresPasswordChange) {
-          return location == '/change-password' ? null : '/change-password';
-        }
-        final role = await tokens.role();
-        if (const {
-          'PROMOTER_MANAGER',
-          'INVENTORY_MANAGER',
-          'ASM',
-          'HO',
-          'BRAND_MANAGER',
-          'ADMIN',
-          'SUPER_ADMIN',
-        }.contains(role)) {
-          return location == '/trackers' ? null : '/trackers';
-        }
-        if (role != 'PROMOTER')
-          return location == '/employee' ? null : '/employee';
-        if (location == '/trackers' || location == '/employee') return '/sales';
-        if (location == '/change-password' ||
-            location == '/' ||
-            location == '/login') {
-          return '/sales';
-        }
-        return null;
-      },
-      routes: [
-        GoRoute(path: '/', builder: (context, state) => const LoackerSplash()),
-        GoRoute(
-          path: '/login',
-          builder: (context, state) => const LoginScreen(),
-        ),
-        GoRoute(
-          path: '/change-password',
-          builder: (context, state) => const PasswordChangeScreen(),
-        ),
-        GoRoute(
-          path: '/trackers',
-          builder:
-              (context, state) => TrackerScreen(
-                onCheckForUpdates:
-                    _updates == null
-                        ? null
-                        : () => _checkForUpdates(manual: true),
-              ),
-        ),
-        GoRoute(
-          path: '/employee',
-          builder: (context, state) => const EmployeeScreen(),
-        ),
-        StatefulShellRoute.indexedStack(
-          builder:
-              (context, state, navigationShell) =>
-                  PromoterNavigation(navigationShell: navigationShell),
-          branches: [
-            StatefulShellBranch(
-              routes: [
-                GoRoute(
-                  path: '/sales',
-                  builder:
-                      (context, state) =>
-                          kIsWeb ? const WebSalesScreen() : const SalesScreen(),
-                ),
-                GoRoute(
-                  path: '/history',
-                  builder:
-                      (context, state) =>
-                          kIsWeb
-                              ? const WebSalesScreen(history: true)
-                              : const SalesHistoryScreen(),
-                ),
-              ],
-            ),
-            StatefulShellBranch(
-              routes: [
-                GoRoute(
-                  path: '/inventory',
-                  builder: (context, state) => const InventoryScreen(),
-                  routes: [
-                    GoRoute(
-                      path: 'products',
-                      builder: (context, state) => const ProductsScreen(),
-                    ),
-                    GoRoute(
-                      path: 'edit',
-                      builder:
-                          (context, state) => InventoryScreen(
-                            productId: state.uri.queryParameters['product'],
-                          ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            StatefulShellBranch(
-              routes: [
-                GoRoute(
-                  path: '/back-office',
-                  builder:
-                      (context, state) =>
-                          const InventoryScreen(backOffice: true),
-                ),
-              ],
-            ),
-            StatefulShellBranch(
-              routes: [
-                GoRoute(
-                  path: '/profile',
-                  builder:
-                      (context, state) => ProfileScreen(
-                        installedVersion: kIsWeb ? null : _installedVersion,
-                        onCheckForUpdates:
-                            _updates == null
-                                ? null
-                                : () => _checkForUpdates(manual: true),
-                      ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ],
+    _router = createAppRouter(
+      authCubit: _authCubit,
+      tokens: tokens,
+      installedVersion: _installedVersion,
+      onCheckForUpdates:
+          _updates == null ? null : () => _checkForUpdates(manual: true),
     );
     _authSubscription = _authCubit.stream.listen((_) {
       _router.refresh();
@@ -446,141 +302,7 @@ class _PromoterAppState extends State<_SessionApp> {
       title: 'UDI Emp',
       scaffoldMessengerKey: _messenger,
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        fontFamily: 'Roboto',
-        scaffoldBackgroundColor: Colors.white,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: _blue,
-          primary: _blue,
-          surface: Colors.white,
-        ).copyWith(onSurface: _text),
-        snackBarTheme: SnackBarThemeData(
-          behavior: SnackBarBehavior.floating,
-          backgroundColor: const Color(0xFFFFF7F5),
-          elevation: 4,
-          insetPadding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: const BorderSide(color: _border),
-          ),
-          contentTextStyle: const TextStyle(
-            color: _text,
-            fontFamily: 'Roboto',
-            fontSize: 14,
-            height: 1.4,
-          ),
-          actionTextColor: _blue,
-          showCloseIcon: true,
-          closeIconColor: _blue,
-        ),
-        textTheme: const TextTheme(
-          titleLarge: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w600,
-            color: _text,
-          ),
-          titleMedium: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.w600,
-            color: _text,
-          ),
-          bodyLarge: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w400,
-            color: _text,
-          ),
-          bodyMedium: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w400,
-            color: _text,
-          ),
-          bodySmall: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w400,
-            color: Color(0xFF64748B),
-          ),
-          labelLarge: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
-          labelMedium: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
-        ).apply(fontFamily: 'Roboto'),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFFC91622),
-          foregroundColor: Colors.white,
-          elevation: 0,
-          centerTitle: false,
-          titleTextStyle: TextStyle(
-            color: Colors.white,
-            fontSize: 22,
-            fontWeight: FontWeight.w600,
-            fontFamily: 'Roboto',
-          ),
-        ),
-        cardTheme: CardThemeData(
-          color: Colors.white,
-          elevation: 2,
-          shadowColor: const Color(0x180B3970),
-          margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: const BorderSide(color: _border),
-          ),
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: Colors.white,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 14,
-          ),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: _border),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: _blue, width: 1.5),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: _blue, width: 1.5),
-          ),
-        ),
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-            backgroundColor: _blue,
-            foregroundColor: Colors.white,
-            shape: const StadiumBorder(),
-            textStyle: const TextStyle(
-              fontWeight: FontWeight.w500,
-              fontSize: 16,
-              fontFamily: 'Roboto',
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
-          ),
-        ),
-        outlinedButtonTheme: OutlinedButtonThemeData(
-          style: OutlinedButton.styleFrom(
-            foregroundColor: _blue,
-            shape: const StadiumBorder(),
-            side: const BorderSide(color: _blue),
-            textStyle: const TextStyle(fontWeight: FontWeight.w700),
-          ),
-        ),
-        navigationBarTheme: NavigationBarThemeData(
-          backgroundColor: Colors.white,
-          indicatorColor: _lightBlue,
-          labelTextStyle: WidgetStateProperty.resolveWith(
-            (states) => TextStyle(
-              fontSize: 12,
-              fontWeight:
-                  states.contains(WidgetState.selected)
-                      ? FontWeight.w700
-                      : FontWeight.w500,
-              color: states.contains(WidgetState.selected) ? _navy : _text,
-            ),
-          ),
-        ),
-      ),
+      theme: buildAppTheme(),
       routeInformationProvider: _router.routeInformationProvider,
       routeInformationParser: _router.routeInformationParser,
       routerDelegate: _router.routerDelegate,
