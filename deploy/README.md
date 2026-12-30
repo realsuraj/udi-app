@@ -12,7 +12,7 @@ The web app starts only in phone-sized viewports (short side under 600 and long 
 
 ## Docker and GitHub Actions
 
-Pull requests build the container and check Nginx. Each push to `main` builds and publishes a uniquely tagged image to `ghcr.io/realsuraj/promoter_app`. Set the repository variable `UDI_AUTO_DEPLOY=true` to deploy on push. Running the workflow manually from main also deploys. The SSH release uses the published digest.
+This workflow triggers only on `website` (`push` to `website` or manual `workflow_dispatch` from `website`). Each push to `website` builds, checks Nginx, and publishes a uniquely tagged image to `ghcr.io/realsuraj/promoter_app`. Set the repository variable `UDI_AUTO_DEPLOY=true` to deploy on push. Running the workflow manually from `website` also deploys. The SSH release uses the published digest.
 
 1. Connect the existing `udi-backend:8080` service to the external Docker network `udi-edge`. The web container proxies API requests over this network.
 2. Install `deploy/compose.yaml` under the root-owned directory `/opt/udi/promoter-web`. Create `runtime.env` there with `PROMOTER_WEB_PORT=18444`. Install `deploy/apply-release.sh` as the root-owned executable `/usr/local/sbin/udi-promoter-web-release`.
