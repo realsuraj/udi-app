@@ -37,9 +37,9 @@ try {
     if ($LASTEXITCODE -ne 0 -or $workingTree) { throw 'Commit all changes before publishing.' }
     $commit = git rev-parse HEAD
     if ($LASTEXITCODE -ne 0) { throw 'Could not identify the release commit.' }
-    $remoteBranch = git ls-remote "https://github.com/$repository.git" refs/heads/main
+    $remoteBranch = git ls-remote "https://github.com/$repository.git" refs/heads/app
     if ($LASTEXITCODE -ne 0 -or $commit -ne ($remoteBranch -split '\s+')[0]) {
-        throw 'Push the release commit to GitHub main before publishing.'
+        throw 'Push the release commit to GitHub app before publishing.'
     }
 
     $latest = gh release list --repo $repository --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName'
