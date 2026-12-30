@@ -771,11 +771,16 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     final queue = await _offlineQueue;
     final summary = await queue.todaySummary(ownerId);
     double? incentive;
+    double? todayIncentive;
+    double? previousIncentive;
     if (_hasNetwork && !_isOfflineMode) {
       try {
-        incentive = await _api.getCurrentIncentive().timeout(
+        final breakdown = await _api.getIncentiveSummary().timeout(
           const Duration(seconds: 5),
         );
+        incentive = breakdown.total;
+        todayIncentive = breakdown.today;
+        previousIncentive = breakdown.previous;
       } catch (_) {
         // Incentives require confirmed server sales.
       }
@@ -784,6 +789,8 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
       todayRevenue: summary.todayRevenue,
       unitsSold: summary.unitsSold,
       incentiveAmount: incentive,
+      todayIncentiveAmount: todayIncentive,
+      previousIncentiveAmount: previousIncentive,
     );
   }
 
@@ -2055,6 +2062,7 @@ class _RecentSaleRow extends StatelessWidget {
 class _SummarySection extends StatelessWidget {
   const _SummarySection({required this.summary});
   final SalesSummary summary;
+
   @override
   Widget build(BuildContext context) {
     final money = NumberFormat.currency(
@@ -2062,87 +2070,148 @@ class _SummarySection extends StatelessWidget {
       symbol: '\u20B9',
       decimalDigits: 0,
     );
+    final total = summary.incentiveAmount ?? 0;
+    final today = summary.todayIncentiveAmount ?? 0;
+    final hasTotal = total > 0;
+    final hasToday = today > 0;
+    const green = Color(0xFF276720);
+    const greenTint = Color(0xFFE8F5E9);
+    const labelStyle = TextStyle(
+      fontSize: 11,
+      color: Color(0xFF6E7181),
+      fontWeight: FontWeight.w500,
+    );
+
     return LayoutBuilder(
       builder: (context, bounds) {
         final compact = bounds.maxHeight < 76;
-        return Card(
-          margin: EdgeInsets.zero,
-          elevation: 0,
-          color: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: const BorderSide(color: Color(0xFFE4DEDC)),
+        final dividerHeight = compact ? 28.0 : 34.0;
+
+        Widget divider() => Container(
+          width: 1,
+          height: dividerHeight,
+          margin: const EdgeInsets.symmetric(horizontal: 10),
+          color: const Color(0xFFECE6E4),
+        );
+
+        return Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFFEAE3E1)),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x0A000000),
+                blurRadius: 10,
+                offset: Offset(0, 3),
+              ),
+            ],
           ),
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: 14,
-              vertical:
-                  bounds.maxHeight < 54
-                      ? 1
-                      : compact
-                      ? 4
-                      : 8,
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFEEEB),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  alignment: Alignment.center,
-                  child: const KioskIcon('cart', size: 26, color: loackerRed),
+          padding: EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical:
+                bounds.maxHeight < 54
+                    ? 2
+                    : compact
+                    ? 5
+                    : 8,
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: compact ? 36 : 42,
+                height: compact ? 36 : 42,
+                decoration: BoxDecoration(
+                  color: hasTotal ? greenTint : const Color(0xFFFFEEEB),
+                  borderRadius: BorderRadius.circular(11),
                 ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        "Current Incentives",
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Color(0xFF6E7181),
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        summary.incentiveAmount == null
-                            ? '0'
-                            : money.format(summary.incentiveAmount),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: compact ? 20 : 25,
-                          fontWeight: FontWeight.w800,
-                          height: 1.1,
-                        ),
-                      ),
-                    ],
-                  ),
+                alignment: Alignment.center,
+                child: Icon(
+                  Icons.emoji_events_outlined,
+                  size: compact ? 20 : 23,
+                  color: hasTotal ? green : loackerRed,
                 ),
-                Column(
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 3,
+                child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.end,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    const Text(
+                      'Total Incentive',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: labelStyle,
+                    ),
+                    const SizedBox(height: 2),
                     Text(
-                      '${summary.unitsSold}',
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
+                      money.format(total),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: compact ? 18 : 21,
+                        fontWeight: FontWeight.w800,
+                        height: 1.1,
+                        color: hasTotal ? green : loackerInk,
                       ),
                     ),
-                    const Text('Sales today', style: TextStyle(fontSize: 12)),
                   ],
                 ),
-              ],
-            ),
+              ),
+              divider(),
+              Expanded(
+                flex: 3,
+                child: Row(
+                  children: [
+                    Container(
+                      width: compact ? 36 : 42,
+                      height: compact ? 36 : 42,
+                      decoration: BoxDecoration(
+                        color: greenTint,
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        Icons.trending_up_rounded,
+                        size: compact ? 20 : 23,
+                        color: green,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Today Incentive',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: labelStyle,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            hasToday
+                                ? '+${money.format(today)}'
+                                : money.format(0),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: compact ? 18 : 21,
+                              fontWeight: FontWeight.w800,
+                              height: 1.1,
+                              color: green,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         );
       },

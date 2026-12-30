@@ -231,13 +231,47 @@ class ApiClient {
     return AuthTokens.fromJson(response.data!);
   }
 
-  Future<double> getCurrentIncentive() async {
+  Future<double> getCurrentIncentive() async =>
+      (await getIncentiveSummary()).total;
+
+  Future<({double total, double today, double previous})>
+  getIncentiveSummary() async {
+    try {
+      final response = await _dio.get<Map<String, dynamic>>(
+        '/promoter/incentives/summary',
+      );
+      final data = response.data;
+      if (data != null) {
+        final total = (data['total'] as num?)?.toDouble() ?? 0;
+        final today = (data['today'] as num?)?.toDouble() ?? 0;
+        final previous =
+            (data['previous'] as num?)?.toDouble() ??
+            (total > today ? total - today : 0);
+        return (total: total, today: today, previous: previous);
+      }
+    } on DioException catch (error) {
+      if (error.response?.statusCode != 404) rethrow;
+    }
     final response = await _dio.get<List<dynamic>>('/promoter/incentives');
-    return (response.data ?? []).fold<double>(
-      0,
-      (total, item) =>
-          total + ((item['earned_amount'] as num?)?.toDouble() ?? 0),
-    );
+    final rows = response.data ?? const [];
+    final now = DateTime.now();
+    final todayKey =
+        '${now.year.toString().padLeft(4, '0')}-'
+        '${now.month.toString().padLeft(2, '0')}-'
+        '${now.day.toString().padLeft(2, '0')}';
+    var total = 0.0;
+    var today = 0.0;
+    for (final item in rows) {
+      final earned = (item['earned_amount'] as num?)?.toDouble() ?? 0;
+      total += earned;
+      final start = item['period_start']?.toString();
+      final end = item['period_end']?.toString();
+      if (start == todayKey && end == todayKey) {
+        today += earned;
+      }
+    }
+    final previous = total > today ? total - today : 0.0;
+    return (total: total, today: today, previous: previous);
   }
 
   Future<SalesSummary> getSummary() async {
