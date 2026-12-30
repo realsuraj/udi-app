@@ -56,7 +56,7 @@ jobs:
 
   deploy:
     needs: check
-    if: github.ref == 'refs/heads/website' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && vars.UDI_AUTO_DEPLOY == 'true'))
+    if: github.ref == 'refs/heads/website'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -81,8 +81,8 @@ jobs:
           set -eu
           [[ "$SERVER_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && "$SERVER_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
           [[ "$SERVER_PORT" =~ ^[0-9]{1,5}$ ]]
-          if [[ ! "$IMAGE" =~ ^ghcr\.io/realsuraj/promoter_app@sha256:[a-f0-9]{64}$ ]]; then
-            echo "::error::Expected a ghcr.io/realsuraj/promoter_app image pinned by SHA-256 digest."
+          if [[ ! "$IMAGE" =~ ^ghcr\.io/realsuraj/udi-app@sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Expected a ghcr.io/realsuraj/udi-app image pinned by SHA-256 digest."
             exit 1
           fi
           umask 077
