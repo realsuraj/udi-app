@@ -1,6 +1,6 @@
 services:
-  udi-promoter-web:
-    container_name: udi-promoter-web
+  udi-app-web:
+    container_name: udi-app-web
     image: ${UDI_IMAGE:?Set the website release image}
     restart: unless-stopped
     read_only: true
@@ -10,7 +10,7 @@ services:
     logging:
       driver: local
     ports:
-      - '127.0.0.1:${PROMOTER_WEB_PORT:-18444}:8080'
+      - '127.0.0.1:${UDI_APP_WEB_PORT:-18445}:8080'
     networks: [edge]
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/healthz']

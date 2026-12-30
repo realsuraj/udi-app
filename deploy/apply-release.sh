@@ -13,7 +13,7 @@ fi
 [[ "$sequence" =~ ^[0-9]+-[0-9]+$ && "$registry_user" =~ ^[a-zA-Z0-9_-]+$ ]]
 [[ -n "$registry_token" ]]
 
-root=/opt/udi/promoter-web
+root=/opt/udi/udi-app-web
 cd "$root"
 exec 9>.deploy.lock
 flock -w 300 9
@@ -32,12 +32,12 @@ trap 'rm -rf -- "$DOCKER_CONFIG"; if [[ -n "$record" ]]; then rm -f -- "$record"
 printf '%s' "$registry_token" | docker login ghcr.io -u "$registry_user" --password-stdin
 unset registry_token
 
-compose=(docker compose --project-name udi-promoter-web --env-file "$root/runtime.env" -f "$root/$release/compose.yaml")
+compose=(docker compose --project-name udi-app-web --env-file "$root/runtime.env" -f "$root/$release/compose.yaml")
 "${compose[@]}" config --quiet
 "${compose[@]}" pull
 
 "${compose[@]}" up -d --no-build --wait --wait-timeout 300
-website="http://$("${compose[@]}" port udi-promoter-web 8080)"
+website="http://$("${compose[@]}" port udi-app-web 8080)"
 curl -fsS --max-time 15 "$website/healthz" >/dev/null
 status=$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "$website/api/v1/promoter/sales")
 if [[ "$status" != 401 ]]; then
