@@ -338,6 +338,13 @@ class _CurrentLocationSheetState extends State<_CurrentLocationSheet> {
 
   Future<void> _sendForApproval() async {
     if (_submitting) return;
+    if (kIsWeb) {
+      _showMessage(
+        context,
+        'Please download the mobile application to submit kiosk coordinates.',
+      );
+      return;
+    }
     final tokens = context.read<TokenStore>();
     final attendance = context.read<AttendanceTrackingService>();
     setState(() => _submitting = true);

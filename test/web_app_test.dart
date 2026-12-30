@@ -17,6 +17,35 @@ class _Api extends ApiClient {
   Future<SalesSummary> getSummary() async =>
       const SalesSummary(todayRevenue: 80, unitsSold: 2);
   @override
+  Future<({double total, double today, double previous})>
+  getIncentiveSummary() async => (total: 100.0, today: 20.0, previous: 80.0);
+  @override
+  Future<List<Product>> getProducts() async => const [];
+  @override
+  Future<PromoterProfile> getPromoterProfile() async =>
+      const PromoterProfile(
+        id: '1',
+        employeeCode: '1001',
+        fullName: 'Test Promoter',
+        mobile: null,
+        email: null,
+        locationId: 'loc-1',
+        locationName: 'Test Store',
+        latitude: null,
+        longitude: null,
+        geofenceRadiusMeters: 100,
+        shiftId: null,
+        shiftName: 'Morning Shift',
+        shiftStartsAt: '09:00',
+        shiftEndsAt: '18:00',
+        shiftTimezone: 'Asia/Kolkata',
+        expectedMinutes: 540,
+        graceMinutes: 15,
+        trackingAuthorized: false,
+        serverTime: '2026-12-30T10:00:00Z',
+        trackingAuthorizedUntil: null,
+      );
+  @override
   Future<List<SaleHistory>> getSalesHistory() async => [];
   @override
   Future<void> logout(String refreshToken) async {}
@@ -57,15 +86,29 @@ void main() {
     expect(find.text('Login'), findsNothing);
     tester.view.physicalSize = const Size(390, 844);
     await tester.pumpAndSettle();
-    expect(find.text('2 units sold today'), findsOneWidget);
+    expect(find.text('Record Sales'), findsOneWidget);
+    expect(find.text('Punch In'), findsOneWidget);
+    await tester.tap(find.text('Punch In'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Please download the mobile application for punch in and punch out.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Download APK'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
     tester.view.physicalSize = const Size(800, 600);
     await tester.pumpAndSettle();
     expect(notice, findsOneWidget);
-    expect(find.text('Record a sale'), findsNothing);
+    expect(find.text('Record Sales'), findsNothing);
     tester.view.physicalSize = const Size(390, 844);
     await tester.pumpAndSettle();
-    expect(find.text('Record a sale'), findsOneWidget);
-    await tester.tap(find.byTooltip('Sign out'));
+    expect(find.text('Record Sales'), findsOneWidget);
+    await tester.tap(find.byTooltip('More options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign out'));
     await tester.pumpAndSettle();
     expect(find.text('Login'), findsOneWidget);
     expect(find.text('Offline Access'), findsNothing);
