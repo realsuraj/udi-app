@@ -14,10 +14,26 @@ class UdiEmployerLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Image.asset(
-    'assets/branding/udi_employer_logo.png',
+    'assets/branding/udi_kiosk_wordmark.png',
     width: width,
     fit: BoxFit.contain,
-    semanticLabel: 'UDI Employer',
+    semanticLabel: 'UDI Kiosk',
+  );
+}
+
+class TnvTrackerLogo extends StatelessWidget {
+  const TnvTrackerLogo({super.key, this.width = 160});
+
+  static const asset = 'assets/branding/tnv_tracker_wordmark.png';
+  final double width;
+
+  @override
+  Widget build(BuildContext context) => Image.asset(
+    asset,
+    width: width,
+    height: width / 3,
+    fit: BoxFit.contain,
+    semanticLabel: 'TNV Tracker',
   );
 }
 
@@ -106,85 +122,176 @@ class _BrandWavesPainter extends CustomPainter {
 class LoackerSplash extends StatelessWidget {
   const LoackerSplash({super.key});
 
+  static const artwork = AssetImage('assets/loacker/splash_welcome.png');
+  static const _splashRed = Color(0xFF390605);
+
   @override
   Widget build(BuildContext context) => AnnotatedRegion<SystemUiOverlayStyle>(
-    value: SystemUiOverlayStyle.light.copyWith(
+    value: const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
-      systemNavigationBarColor: const Color(0xFFAC0917),
+      statusBarIconBrightness: Brightness.light,
+      statusBarBrightness: Brightness.dark,
+      systemNavigationBarColor: _splashRed,
+      systemNavigationBarIconBrightness: Brightness.light,
     ),
     child: Scaffold(
-      body: DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [Color(0xFFA90615), Color(0xFFE51A24), Color(0xFFA70513)],
-            stops: [0, .46, 1],
-          ),
-        ),
-        child: LayoutBuilder(
-          builder: (context, bounds) {
-            final w = bounds.maxWidth;
-            final h = bounds.maxHeight;
-            final wide = w > h * 1.2;
-            final logoWidth = math.min(
-              w * (wide ? .36 : .8),
-              h * (wide ? 1.1 : .51),
-            );
-            return Stack(
-              fit: StackFit.expand,
+      backgroundColor: _splashRed,
+      body: LayoutBuilder(
+        builder: (context, bounds) {
+          final wide = bounds.maxWidth > bounds.maxHeight * 1.2;
+          final scene = Image(
+            image: artwork,
+            fit: BoxFit.cover,
+            alignment: Alignment(0, wide ? .46 : .30),
+            excludeFromSemantics: true,
+          );
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              if (wide)
+                Positioned(
+                  top: 0,
+                  bottom: 0,
+                  left: bounds.maxWidth * .40,
+                  right: 0,
+                  child: ShaderMask(
+                    blendMode: BlendMode.dstIn,
+                    shaderCallback:
+                        (bounds) => const LinearGradient(
+                          colors: [Colors.transparent, Colors.white],
+                          stops: [0, .20],
+                        ).createShader(bounds),
+                    child: scene,
+                  ),
+                )
+              else
+                Transform.scale(scale: 1.08, child: scene),
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Color(0x20390605),
+                      Colors.transparent,
+                      Color(0xB3390605),
+                    ],
+                    stops: [0, .71, 1],
+                  ),
+                ),
+              ),
+              Positioned.fill(
+                right: wide ? bounds.maxWidth * .55 : 0,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Align(
+                      alignment: Alignment(0, wide ? -.32 : -.66),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _SplashUdiWordmark(
+                            width: math.min(
+                              bounds.maxWidth * (wide ? .20 : .37),
+                              148,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          const ExcludeSemantics(
+                            child: Text(
+                              'Workspace loading',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: Color(0xFFFFE5DB),
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: .5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Align(
+                      alignment: Alignment(0, wide ? .42 : .86),
+                      child: const SizedBox(
+                        width: 84,
+                        child: LinearProgressIndicator(
+                          minHeight: 4,
+                          borderRadius: BorderRadius.all(Radius.circular(2)),
+                          color: Colors.white,
+                          backgroundColor: Color(0x59FFFFFF),
+                          semanticsLabel: 'Workspace loading',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+}
+
+class _SplashUdiWordmark extends StatelessWidget {
+  const _SplashUdiWordmark({required this.width});
+
+  final double width;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'UDI',
+    image: true,
+    child: SizedBox(
+      width: width,
+      child: const FittedBox(
+        child: ClipPath(
+          clipper: _SplashUdiClipper(),
+          child: SizedBox(
+            width: 610,
+            height: 256,
+            child: Stack(
               children: [
                 Positioned(
-                  top: h * (wide ? .18 : .19),
-                  left: wide ? w * .06 : (w - logoWidth) / 2,
-                  width: logoWidth,
-                  child: UdiEmployerLogo(width: logoWidth),
-                ),
-                Positioned(
-                  top: h * (wide ? .10 : .355),
-                  left: wide ? w * .5 : 0,
-                  right: 0,
-                  height: h * (wide ? .6 : .27),
-                  child: const LoackerLandscape(),
-                ),
-                Positioned(
-                  top: h * (wide ? .46 : .515),
-                  left: w * (wide ? .52 : .035),
-                  right: w * .035,
-                  height: h * (wide ? .4 : .225),
-                  child: Image.asset(
-                    'assets/loacker/wafers.png',
-                    fit: BoxFit.contain,
+                  top: -112,
+                  left: 0,
+                  width: 1472,
+                  height: 579,
+                  child: Image(
+                    image: AssetImage('assets/branding/udi_kiosk_wordmark.png'),
                     excludeFromSemantics: true,
                   ),
                 ),
-                Positioned(
-                  top: h * .91,
-                  left: (w * (wide ? .5 : 1) - 80) / 2,
-                  width: 80,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(3),
-                    child: const LinearProgressIndicator(
-                      minHeight: 3,
-                      backgroundColor: Color(0x55FFFFFF),
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-                Positioned(
-                  bottom: -1,
-                  left: 0,
-                  right: 0,
-                  height: h * .08,
-                  child: const LoackerWaves(),
-                ),
               ],
-            );
-          },
+            ),
+          ),
         ),
       ),
     ),
   );
+}
+
+class _SplashUdiClipper extends CustomClipper<Path> {
+  const _SplashUdiClipper();
+
+  @override
+  Path getClip(Size size) =>
+      Path()
+        // Trace the gap between the original UDI lettering and its underline.
+        ..addPolygon(const [
+          Offset(0, 0),
+          Offset(610, 0),
+          Offset(610, 232),
+          Offset(330, 247),
+          Offset(215, 256),
+          Offset(0, 256),
+        ], true);
+
+  @override
+  bool shouldReclip(_SplashUdiClipper oldClipper) => false;
 }
 
 class LoackerLoginLayout extends StatelessWidget {
@@ -192,9 +299,11 @@ class LoackerLoginLayout extends StatelessWidget {
     super.key,
     required this.form,
     this.title = "Promoter Login",
+    this.employeeLogin = false,
   });
   final Widget form;
   final String title;
+  final bool employeeLogin;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -232,45 +341,64 @@ class LoackerLoginLayout extends StatelessWidget {
           form,
         ],
       );
-      Widget header(double height, {bool side = false}) => SizedBox(
-        height: height,
-        child: DecoratedBox(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFFA90615), Color(0xFFE51A24)],
-            ),
-          ),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Positioned(
-                bottom: 0,
-                left: 0,
-                right: 0,
-                height: height * .61,
-                child: const LoackerLandscape(fit: BoxFit.fill),
+      Widget header(double height, {bool side = false}) {
+        final logoWidth = math.min(
+          side
+              ? bounds.maxWidth * .36
+              : math.min(bounds.maxWidth * .76, height * 1.55),
+          320.0,
+        );
+        return SizedBox(
+          height: height,
+          child: DecoratedBox(
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFFA90615), Color(0xFFE51A24)],
               ),
-              Positioned(
-                top: height * (side ? .10 : .035),
-                left: 0,
-                right: 0,
-                child: Center(
-                  child: UdiEmployerLogo(
-                    width: math.min(
-                      side
-                          ? bounds.maxWidth * .36
-                          : math.min(bounds.maxWidth * .76, height * 1.55),
-                      320,
+            ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Positioned(
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  height: height * .61,
+                  child: const LoackerLandscape(fit: BoxFit.fill),
+                ),
+                Positioned(
+                  top: height * (side ? .10 : .035),
+                  left: 0,
+                  right: 0,
+                  child: Center(
+                    child: SizedBox(
+                      width: logoWidth,
+                      height: logoWidth / 3,
+                      child: Center(
+                        // The supplied wordmark has less transparent padding than
+                        // the kiosk image. Match their visible lettering sizes.
+                        child:
+                            employeeLogin
+                                ? TnvTrackerLogo(width: logoWidth * .76)
+                                : Image.asset(
+                                  'assets/branding/udi_kiosk_logo.png',
+                                  width: logoWidth,
+                                  height: logoWidth / 3,
+                                  fit: BoxFit.contain,
+                                  semanticLabel: 'UDI Kiosk',
+                                ),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-      );
+        );
+      }
+
       if (wide) {
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,

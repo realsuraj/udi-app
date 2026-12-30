@@ -18,11 +18,15 @@ class LoackerPage extends StatelessWidget {
     required this.title,
     required this.child,
     this.actions,
+    this.subtitle,
+    this.leading,
   });
 
   final String title;
   final Widget child;
   final List<Widget>? actions;
+  final String? subtitle;
+  final Widget? leading;
 
   void _showUpdates(BuildContext context) {
     showModalBottomSheet<void>(
@@ -61,22 +65,33 @@ class LoackerPage extends StatelessWidget {
     child: Scaffold(
       backgroundColor: const Color(0xFFFFFCFC),
       body: DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment(-1, -.65),
-            colors: [Color(0xFFB6000C), Color(0xFFE60012)],
-          ),
+        decoration: BoxDecoration(
+          gradient:
+              subtitle == null
+                  ? const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment(-1, -.65),
+                    colors: [Color(0xFFB6000C), Color(0xFFE60012)],
+                  )
+                  : const LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: [
+                      Color(0xFFA90012),
+                      Color(0xFFD50018),
+                      Color(0xFFF01833),
+                    ],
+                  ),
         ),
         child: Column(
           children: [
             SafeArea(
               bottom: false,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: SizedBox(
                   key: const ValueKey('loacker-header'),
-                  height: loackerHeaderHeight,
+                  height: subtitle == null ? loackerHeaderHeight : 64,
                   child: IconButtonTheme(
                     data: IconButtonThemeData(
                       style: IconButton.styleFrom(
@@ -86,13 +101,46 @@ class LoackerPage extends StatelessWidget {
                     child: IconTheme(
                       data: const IconThemeData(color: Colors.white),
                       child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        mainAxisAlignment: MainAxisAlignment.start,
                         children: [
-                          const Expanded(
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: UdiEmployerLogo(width: 158),
-                            ),
+                          if (leading != null) ...[
+                            leading!,
+                            const SizedBox(width: 8),
+                          ],
+                          Expanded(
+                            child:
+                                subtitle == null
+                                    ? const Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: UdiEmployerLogo(width: 132),
+                                    )
+                                    : Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 20,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                        Text(
+                                          subtitle!,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Color(0xFFFFD5DA),
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                           ),
                           if (actions != null)
                             ...actions!
@@ -224,15 +272,17 @@ class LoackerCard extends StatelessWidget {
     required this.child,
     this.padding = const EdgeInsets.all(14),
     this.color = Colors.white,
+    this.clipBehavior = Clip.antiAlias,
   });
 
   final Widget child;
   final EdgeInsetsGeometry padding;
   final Color color;
+  final Clip clipBehavior;
 
   @override
   Widget build(BuildContext context) => Container(
-    clipBehavior: Clip.antiAlias,
+    clipBehavior: clipBehavior,
     decoration: BoxDecoration(
       color: color,
       borderRadius: BorderRadius.circular(17),

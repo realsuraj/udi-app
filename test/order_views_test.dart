@@ -12,6 +12,8 @@ import 'package:promoter_kiosk/core/network/api_client.dart';
 import 'package:promoter_kiosk/core/security/token_store.dart';
 import 'package:promoter_kiosk/core/widgets/loacker_page.dart';
 import 'package:promoter_kiosk/features/attendance/data/attendance_tracking_service.dart';
+import 'package:promoter_kiosk/features/inventory/data/inventory_sync.dart';
+import 'package:promoter_kiosk/features/inventory/domain/inventory.dart';
 import 'package:promoter_kiosk/features/sales/data/offline_sales_queue.dart';
 import 'package:promoter_kiosk/features/sales/data/sales_orders.dart';
 import 'package:promoter_kiosk/features/sales/domain/models.dart';
@@ -56,10 +58,28 @@ class _SalesApi extends ApiClient {
   Future<String> recordSaleItems({
     required List<Map<String, Object>> items,
     required String idempotencyKey,
+    DateTime? createdAt,
   }) async {
     submittedKeys.add(idempotencyKey);
-    return 'server-transaction';
+    return 'ORD-SYNCED01';
   }
+
+  @override
+  Future<InventorySnapshot> getInventory({String? ownerId}) async =>
+      InventorySnapshot.fromJson({
+        'locationId': 'store',
+        'locationName': 'Store',
+        'products': [
+          {
+            'id': 'bag',
+            'name': 'Bag',
+            'sku': 'BAG',
+            'kioskStock': 2,
+            'boxes': 0,
+            'pcs': 0,
+          },
+        ],
+      });
 }
 
 Future<void> _settleOrders(WidgetTester tester) async {
@@ -67,13 +87,13 @@ Future<void> _settleOrders(WidgetTester tester) async {
   await tester.runAsync(
     () => Future<void>.delayed(const Duration(milliseconds: 150)),
   );
-  await tester.pumpAndSettle();
+  await tester.pump(const Duration(milliseconds: 300));
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
-  databaseFactory = databaseFactoryFfi;
+  databaseFactory = databaseFactoryFfiNoIsolate;
 
   testWidgets(
     'network recovery uploads saved sales and refreshes the catalog',
@@ -129,6 +149,12 @@ void main() {
         tokens: tokens,
         queue: orders.queue,
       );
+      final inventory = InventorySync(
+        queue: orders.queue,
+        api: api,
+        tokens: tokens,
+        onKioskStockChanged: revision.increment,
+      );
       try {
         await tester.pumpWidget(
           MultiRepositoryProvider(
@@ -137,6 +163,7 @@ void main() {
               RepositoryProvider<ApiClient>.value(value: api),
               RepositoryProvider<ProductsRevisionCubit>.value(value: revision),
               RepositoryProvider<SalesOrders>.value(value: orders),
+              RepositoryProvider<InventorySync>.value(value: inventory),
               RepositoryProvider<AttendanceTrackingService>.value(
                 value: attendance,
               ),
@@ -158,18 +185,24 @@ void main() {
           const StandardMethodCodec().encodeSuccessEnvelope(['wifi']),
           (_) {},
         );
-        for (var attempt = 0; attempt < 10 && revision.state == 0; attempt++) {
+        for (
+          var attempt = 0;
+          attempt < 10 && api.submittedKeys.isEmpty;
+          attempt++
+        ) {
           await _settleOrders(tester);
         }
         expect(api.submittedKeys, ['saved-order']);
         expect(api.productLoads, 1);
-        expect(revision.state, 1);
-        final pending = await tester.runAsync(() => queue.pending('promoter'));
+        final state = await inventory.read();
+        expect(state.snapshot?.products.single.kioskStock, 2);
+        final pending = await queue.pending('promoter');
         expect(pending, isEmpty);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
+        await inventory.close();
         await revision.close();
-        await tester.runAsync(queue.close);
+        await queue.close();
       }
     },
   );
@@ -383,7 +416,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       selected.dispose();
       await revision.close();
-      await tester.runAsync(queue.close);
+      await queue.close();
     }
   });
 }

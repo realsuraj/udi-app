@@ -4,18 +4,20 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
 
 import '../attendance/data/attendance_tracking_service.dart';
 import '../attendance/presentation/location_setup_screen.dart';
 import '../../core/security/token_store.dart';
+import '../../core/network/api_client.dart';
+import '../../core/widgets/kiosk_icon.dart';
 import '../inventory/data/inventory_sync.dart';
 import '../profile/presentation/promoter_photo_upload.dart';
-import '../sales/data/offline_sales_queue.dart';
 
 class PunchInNotification extends Notification {
-  PunchInNotification({this.addMore = false, this.openCamera = false});
-  final bool addMore, openCamera;
+  PunchInNotification({this.onUploaded});
+  final VoidCallback? onUploaded;
 }
 
 /// Hosts the primary tabs in a stateful shell so each tab keeps its own
@@ -33,16 +35,31 @@ class _PromoterNavigationState extends State<PromoterNavigation>
     with WidgetsBindingObserver {
   InventorySync? _inventory;
   StreamSubscription<List<ConnectivityResult>>? _network;
+  StreamSubscription<ServiceStatus>? _locationStatus;
   Timer? _retryInventory;
+  Timer? _locationReminderTimer;
   bool _photoPromptOpen = false;
   bool _wasBackgrounded = false;
   bool _starting = true;
-  String? _uploadedPunchId;
+  bool _checkingAccess = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _locationStatus = Geolocator.getServiceStatusStream().listen((status) {
+      if (status == ServiceStatus.disabled && !_starting && !_checkingAccess) {
+        unawaited(_showLocationConsentIfNeeded());
+      }
+    }, onError: (Object _) {});
+    _locationReminderTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (WidgetsBinding.instance.lifecycleState ==
+              AppLifecycleState.resumed &&
+          !_starting &&
+          !_checkingAccess) {
+        unawaited(_showLocationConsentIfNeeded());
+      }
+    });
     unawaited(_resumeTracking());
     _inventory = context.read<InventorySync?>();
     if (_inventory != null) {
@@ -70,7 +87,6 @@ class _PromoterNavigationState extends State<PromoterNavigation>
     } finally {
       _starting = false;
     }
-    await _showPunchPhotoIfNeeded();
   }
 
   @override
@@ -82,15 +98,14 @@ class _PromoterNavigationState extends State<PromoterNavigation>
     if (state == AppLifecycleState.resumed) {
       unawaited(_resumeTracking());
       _syncInventory();
-      if (_wasBackgrounded) unawaited(_showPunchPhotoIfNeeded());
+      if (_wasBackgrounded && !_starting && !_checkingAccess) {
+        unawaited(_showLocationConsentIfNeeded());
+      }
       _wasBackgrounded = false;
     }
   }
 
-  Future<void> _showPunchPhotoIfNeeded({
-    bool addMore = false,
-    bool openCamera = false,
-  }) async {
+  Future<void> _showPunchPhotoIfNeeded({VoidCallback? onUploaded}) async {
     if (!mounted || _starting || _photoPromptOpen) return;
     _photoPromptOpen = true;
     final tokens = context.read<TokenStore>();
@@ -104,16 +119,10 @@ class _PromoterNavigationState extends State<PromoterNavigation>
       final shiftEnd = await tokens.punchedInShiftEnd();
       if (owner == null ||
           punchId == null ||
-          (!addMore && punchId == _uploadedPunchId) ||
           shiftEnd == null ||
           !DateTime.now().isBefore(shiftEnd)) {
         return;
       }
-      final queue = await OfflineSalesQueue.open();
-      const completedPhoto = 'uploaded_punch_photo';
-      if (!addMore &&
-          await queue.readSnapshot(owner, completedPhoto) == punchId)
-        return;
       final recovered = await recoverPromoterPhoto(owner, punchId: punchId);
       if (!mounted ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
@@ -129,16 +138,18 @@ class _PromoterNavigationState extends State<PromoterNavigation>
                 owner: owner,
                 punchId: punchId,
                 recovered: recovered,
-                openCamera: openCamera,
               ),
         ),
       );
       if (url == null) return;
-      _uploadedPunchId = punchId;
-      await queue.saveSnapshot(owner, completedPhoto, punchId);
+      if (await tokens.userId() == owner &&
+          await tokens.punchedPresenceId() == punchId) {
+        await tokens.markAttendancePhotoDone(punchId);
+      }
+      onUploaded?.call();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Store photos added to attendance.')),
+          const SnackBar(content: Text('Attendance photos uploaded.')),
         );
       }
     } catch (error) {
@@ -171,16 +182,42 @@ class _PromoterNavigationState extends State<PromoterNavigation>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _locationReminderTimer?.cancel();
+    unawaited(_locationStatus?.cancel());
     unawaited(_network?.cancel());
     _retryInventory?.cancel();
     super.dispose();
   }
 
   Future<void> _showLocationConsentIfNeeded() async {
-    if (!mounted || await context.read<TokenStore>().locationConsentGiven()) {
-      return;
+    if (!mounted || _checkingAccess) return;
+    _checkingAccess = true;
+    try {
+      final tokens = context.read<TokenStore>();
+      final end = await tokens.punchedInShiftEnd();
+      final active = end != null && await tokens.isPunchedInFor(end);
+      if (!active || !mounted) return;
+      if (context.read<ApiClient>().emulatorGpsBypass) return;
+      final consent = await tokens.locationConsentGiven();
+      if (!mounted) return;
+      final issue =
+          active && consent
+              ? await context
+                  .read<AttendanceTrackingService>()
+                  .checkAndReportAccess()
+              : null;
+      if (consent && issue == null) return;
+      if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
+      if (await showLocationConsentPrompt(context, issue: issue) &&
+          active &&
+          mounted) {
+        await _resumeTracking();
+      }
+    } on PlatformException {
+      // The tracking service retries on its next authorization check.
+    } finally {
+      _checkingAccess = false;
     }
-    if (mounted) await showLocationConsentPrompt(context);
   }
 
   @override
@@ -188,12 +225,7 @@ class _PromoterNavigationState extends State<PromoterNavigation>
     final selectedIndex = widget.navigationShell.currentIndex;
     return NotificationListener<PunchInNotification>(
       onNotification: (event) {
-        unawaited(
-          _showPunchPhotoIfNeeded(
-            addMore: event.addMore,
-            openCamera: event.openCamera,
-          ),
-        );
+        unawaited(_showPunchPhotoIfNeeded(onUploaded: event.onUploaded));
         return true;
       },
       child: Scaffold(
@@ -221,154 +253,141 @@ class PromoterBottomBar extends StatelessWidget {
   final ValueChanged<int> onSelected;
 
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: const BoxDecoration(
-      color: Colors.white,
-      borderRadius: BorderRadius.vertical(top: Radius.circular(23)),
-      border: Border.fromBorderSide(BorderSide(color: Color(0xFFEDE8E8))),
-      boxShadow: [
-        BoxShadow(
-          color: Color(0x05000000),
-          blurRadius: 8,
-          offset: Offset(0, -2),
-        ),
-      ],
-    ),
-    child: ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(23)),
-      child: Material(
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+    child: DecoratedBox(
+      decoration: BoxDecoration(
         color: Colors.white,
-        child: SafeArea(
-          top: false,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              5,
-              MediaQuery.sizeOf(context).height < 500 ? 4 : 6,
-              5,
-              MediaQuery.sizeOf(context).height < 500 ? 6 : 8,
-            ),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                const tabs = [
-                  (
-                    label: 'Sales',
-                    icon: Icons.storefront_outlined,
-                    selectedIcon: Icons.storefront_rounded,
-                  ),
-                  (
-                    label: 'History',
-                    icon: Icons.receipt_long_outlined,
-                    selectedIcon: Icons.receipt_long_rounded,
-                  ),
-                  (
-                    label: 'Inventory',
-                    icon: Icons.inventory_2_outlined,
-                    selectedIcon: Icons.inventory_2_rounded,
-                  ),
-                  (
-                    label: 'Profile',
-                    icon: Icons.person_outline_rounded,
-                    selectedIcon: Icons.person_rounded,
-                  ),
-                ];
-                final compact = MediaQuery.sizeOf(context).height < 500;
-                final fontSize = compact ? 10.0 : 11.0;
-                final labelHeight = MediaQuery.textScalerOf(
-                  context,
-                ).scale(fontSize);
-                final itemWidth = constraints.maxWidth / tabs.length;
-                final pillWidth = itemWidth.clamp(0.0, 50.0).toDouble();
-                final pillHeight = compact ? 25.0 : 29.0;
-                final motion =
-                    MediaQuery.disableAnimationsOf(context)
-                        ? Duration.zero
-                        : const Duration(milliseconds: 240);
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: const Color(0xFFF0E8E8)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x12000000),
+            blurRadius: 18,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(26),
+        child: Material(
+          color: Colors.white,
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                5,
+                MediaQuery.sizeOf(context).height < 500 ? 4 : 6,
+                5,
+                MediaQuery.sizeOf(context).height < 500 ? 6 : 8,
+              ),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  const tabs = [
+                    (label: 'Sales', icon: 'nav_sales'),
+                    (label: 'Kiosk', icon: 'nav_kiosk'),
+                    (label: 'Back office', icon: 'nav_back_office'),
+                    (label: 'Profile', icon: 'nav_profile'),
+                  ];
+                  final compact = MediaQuery.sizeOf(context).height < 500;
+                  final fontSize = compact ? 10.0 : 11.0;
+                  final labelHeight = MediaQuery.textScalerOf(
+                    context,
+                  ).scale(fontSize);
+                  final itemWidth = constraints.maxWidth / tabs.length;
+                  final pillWidth = itemWidth.clamp(0.0, 68.0).toDouble();
+                  final pillHeight = compact ? 26.0 : 32.0;
+                  final motion =
+                      MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 240);
 
-                return SizedBox(
-                  height: pillHeight + labelHeight + 13,
-                  child: Stack(
-                    children: [
-                      AnimatedPositionedDirectional(
-                        duration: motion,
-                        curve: Curves.easeOutCubic,
-                        start:
-                            itemWidth * selectedIndex +
-                            (itemWidth - pillWidth) / 2,
-                        top: 2,
-                        width: pillWidth,
-                        height: pillHeight,
-                        child: const DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: Color(0xFFFFEEEB),
-                            borderRadius: BorderRadius.all(Radius.circular(16)),
+                  return SizedBox(
+                    height: pillHeight + labelHeight + 13,
+                    child: Stack(
+                      children: [
+                        AnimatedPositionedDirectional(
+                          duration: motion,
+                          curve: Curves.easeOutCubic,
+                          start:
+                              itemWidth * selectedIndex +
+                              (itemWidth - pillWidth) / 2,
+                          top: 2,
+                          width: pillWidth,
+                          height: pillHeight,
+                          child: const DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: Color(0xFFFFEEEB),
+                              borderRadius: BorderRadius.all(
+                                Radius.circular(16),
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                      Row(
-                        children: List.generate(tabs.length, (index) {
-                          final tab = tabs[index];
-                          final selected = selectedIndex == index;
-                          final color =
-                              selected
-                                  ? const Color(0xFFB91520)
-                                  : const Color(0xFF525765);
-                          return Expanded(
-                            child: Semantics(
-                              selected: selected,
-                              button: true,
-                              label: tab.label,
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(14),
-                                onTap: () => onSelected(index),
-                                child: ExcludeSemantics(
-                                  child: Padding(
-                                    padding: const EdgeInsets.only(top: 2),
-                                    child: Column(
-                                      children: [
-                                        SizedBox(
-                                          height: pillHeight,
-                                          child: Center(
-                                            child: Icon(
-                                              selected
-                                                  ? tab.selectedIcon
-                                                  : tab.icon,
-                                              color: color,
-                                              size: compact ? 19 : 22,
+                        Row(
+                          children: List.generate(tabs.length, (index) {
+                            final tab = tabs[index];
+                            final selected = selectedIndex == index;
+                            final color =
+                                selected
+                                    ? const Color(0xFFB91520)
+                                    : const Color(0xFF525765);
+                            return Expanded(
+                              child: Semantics(
+                                selected: selected,
+                                button: true,
+                                label: tab.label,
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(14),
+                                  onTap: () => onSelected(index),
+                                  child: ExcludeSemantics(
+                                    child: Padding(
+                                      padding: const EdgeInsets.only(top: 2),
+                                      child: Column(
+                                        children: [
+                                          SizedBox(
+                                            height: pillHeight,
+                                            child: Center(
+                                              child: KioskIcon(
+                                                tab.icon,
+                                                color: color,
+                                                size: compact ? 21 : 25,
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                        const SizedBox(height: 4),
-                                        AnimatedDefaultTextStyle(
-                                          duration: motion,
-                                          curve: Curves.easeOutCubic,
-                                          style: TextStyle(
-                                            color: color,
-                                            fontSize: fontSize,
-                                            height: 1.1,
-                                            fontWeight:
-                                                selected
-                                                    ? FontWeight.w700
-                                                    : FontWeight.w500,
+                                          const SizedBox(height: 4),
+                                          AnimatedDefaultTextStyle(
+                                            duration: motion,
+                                            curve: Curves.easeOutCubic,
+                                            style: TextStyle(
+                                              color: color,
+                                              fontSize: fontSize,
+                                              height: 1.1,
+                                              fontWeight:
+                                                  selected
+                                                      ? FontWeight.w700
+                                                      : FontWeight.w500,
+                                            ),
+                                            child: Text(
+                                              tab.label,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
                                           ),
-                                          child: Text(
-                                            tab.label,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                      ],
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
                               ),
-                            ),
-                          );
-                        }),
-                      ),
-                    ],
-                  ),
-                );
-              },
+                            );
+                          }),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
             ),
           ),
         ),

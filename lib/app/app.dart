@@ -64,10 +64,7 @@ class _PromoterAppState extends State<PromoterApp> {
   @override
   void initState() {
     super.initState();
-    _updates =
-        Platform.isAndroid && const bool.fromEnvironment('ENABLE_APP_UPDATES')
-            ? GitHubAppUpdates()
-            : null;
+    _updates = Platform.isAndroid ? GitHubAppUpdates() : null;
     _installedVersion = AppVersion.installed();
     _backButtonDispatcher = _UpdateBackButtonDispatcher(
       () => _pendingUpdate != null,
@@ -101,6 +98,8 @@ class _PromoterAppState extends State<PromoterApp> {
         }
         final role = await tokens.role();
         if (const {
+          'PROMOTER_MANAGER',
+          'INVENTORY_MANAGER',
           'ASM',
           'HO',
           'BRAND_MANAGER',
@@ -131,7 +130,13 @@ class _PromoterAppState extends State<PromoterApp> {
         ),
         GoRoute(
           path: '/trackers',
-          builder: (context, state) => const TrackerScreen(),
+          builder:
+              (context, state) => TrackerScreen(
+                onCheckForUpdates:
+                    _updates == null
+                        ? null
+                        : () => _checkForUpdates(manual: true),
+              ),
         ),
         GoRoute(
           path: '/employee',
@@ -148,10 +153,6 @@ class _PromoterAppState extends State<PromoterApp> {
                   path: '/sales',
                   builder: (context, state) => const SalesScreen(),
                 ),
-              ],
-            ),
-            StatefulShellBranch(
-              routes: [
                 GoRoute(
                   path: '/history',
                   builder: (context, state) => const SalesHistoryScreen(),
@@ -176,6 +177,16 @@ class _PromoterAppState extends State<PromoterApp> {
                           ),
                     ),
                   ],
+                ),
+              ],
+            ),
+            StatefulShellBranch(
+              routes: [
+                GoRoute(
+                  path: '/back-office',
+                  builder:
+                      (context, state) =>
+                          const InventoryScreen(backOffice: true),
                 ),
               ],
             ),
@@ -403,7 +414,7 @@ class _PromoterAppState extends State<PromoterApp> {
   Widget build(BuildContext context) => BlocProvider.value(
     value: _authCubit,
     child: MaterialApp.router(
-      title: 'UDI Employer',
+      title: 'UDI Emp',
       scaffoldMessengerKey: _messenger,
       debugShowCheckedModeBanner: false,
       theme: ThemeData(

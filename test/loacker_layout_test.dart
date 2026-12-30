@@ -129,7 +129,7 @@ Future<void> _captureScreen(WidgetTester tester, String name) async {
   if (!_capture) return;
   await tester.runAsync(() async {
     await precacheImage(
-      const AssetImage('assets/branding/udi_employer_logo.png'),
+      const AssetImage(TnvTrackerLogo.asset),
       _boundary.currentContext!,
     );
     for (final image in ['mountains', 'wafers']) {
@@ -189,21 +189,38 @@ void main() {
       await tester.pumpWidget(_app(const LoackerSplash()));
       await tester.runAsync(() async {
         final context = tester.element(find.byType(LoackerSplash));
+        await precacheImage(LoackerSplash.artwork, context);
         await precacheImage(
-          const AssetImage('assets/branding/udi_employer_logo.png'),
+          const AssetImage('assets/branding/udi_kiosk_wordmark.png'),
           context,
         );
-        for (final image in ['mountains', 'wafers']) {
-          await precacheImage(AssetImage('assets/loacker/$image.png'), context);
-        }
       });
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(Card), findsNothing);
       expect(tester.getSize(find.byType(LoackerSplash)), size);
-      final logo = tester.getRect(find.byType(UdiEmployerLogo));
-      expect(logo.left, greaterThanOrEqualTo(0));
-      expect(logo.right, lessThanOrEqualTo(size.width));
-      expect(logo.bottom, lessThanOrEqualTo(size.height));
+      final image = find.byWidgetPredicate(
+        (widget) => widget is Image && widget.image == LoackerSplash.artwork,
+      );
+      expect(image, findsOneWidget);
+      expect(tester.getSize(image).height, size.height);
+      final indicator = find.byType(LinearProgressIndicator);
+      expect(indicator, findsOneWidget);
+      final progress = tester.widget<LinearProgressIndicator>(indicator);
+      expect(progress.value, isNull);
+      expect(progress.semanticsLabel, 'Workspace loading');
+      final loading = tester.getRect(indicator);
+      expect(find.byType(UdiEmployerLogo), findsNothing);
+      final logo = tester.getRect(
+        find.byWidgetPredicate(
+          (widget) => widget is Semantics && widget.properties.label == 'UDI',
+        ),
+      );
+      final title = tester.getRect(find.text('Workspace loading'));
+      expect(find.text('Checking your session…'), findsNothing);
+      expect(logo.bottom, lessThanOrEqualTo(title.top));
+      expect(title.bottom, lessThan(loading.top));
+      expect(logo.center.dx, closeTo(loading.center.dx, 1));
+      expect(loading.bottom, lessThanOrEqualTo(size.height));
       expect(tester.takeException(), isNull);
       await _captureScreen(
         tester,
@@ -270,7 +287,7 @@ void main() {
   ]) {
     final size = scenario.size;
     testWidgets(
-      'dashboard fits one screen at $size active=' + scenario.active.toString(),
+      'dashboard adapts at $size active=' + scenario.active.toString(),
       (tester) async {
         await _prepare(tester, size);
         late Directory directory;
@@ -285,11 +302,29 @@ void main() {
             'employeeCode': 'EMP002',
             'locationId': 'mumbai',
             'locationName': 'Mumbai Kiosk',
+            'locationCity': 'Mumbai',
             'shiftId': 'day',
             'shiftStartsAt': '09:00:00',
             'shiftEndsAt': '17:00:00',
             'trackingAuthorized': false,
           });
+          await queue.saveServerSales('layout-preview', [
+            {
+              'transactionId': 'recent-preview-order',
+              'createdAt': DateTime.now().toUtc().toIso8601String(),
+              'status': 'CONFIRMED',
+              'items': [
+                {
+                  'productId': 'sample-bag',
+                  'productName': 'Small Bag',
+                  'sku': 'SAMPLE',
+                  'quantity': 1,
+                  'unitPrice': 199,
+                  'totalAmount': 199,
+                },
+              ],
+            },
+          ]);
         });
         final tokens = TokenStore(const FlutterSecureStorage());
         final api = ApiClient(tokens);
@@ -337,7 +372,20 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(find.text('Hello, Amit Sharma'), findsOneWidget);
+          expect(find.text('Mumbai'), findsOneWidget);
+          expect(find.text('Mumbai Kiosk'), findsNothing);
           expect(find.text('09:00 AM \u2013 05:00 PM'), findsOneWidget);
+          expect(find.text('Working Location'), findsNothing);
+          expect(find.text('Shift'), findsNothing);
+          expect(find.text('00:00'), findsNWidgets(2));
+          expect(
+            tester.getTopLeft(find.text('Kiosk in')).dy,
+            greaterThanOrEqualTo(
+              tester
+                  .getBottomLeft(find.byKey(const ValueKey('home-shortcuts')))
+                  .dy,
+            ),
+          );
           await _captureScreen(
             tester,
             (scenario.active ? 'dashboard-active-' : 'dashboard-') +
@@ -345,7 +393,7 @@ void main() {
                 'x' +
                 size.height.toInt().toString(),
           );
-          expect(find.text('Record Sales').hitTestable(), findsOneWidget);
+          expect(find.text('Record Sales'), findsOneWidget);
           expect(
             tester.getSize(find.byKey(const ValueKey('loacker-header'))).height,
             loackerHeaderHeight,
@@ -364,19 +412,35 @@ void main() {
               find.byKey(const ValueKey('home-location-section')),
             );
             final punch = tester.getRect(find.byType(LoackerPunchTile).first);
+            final punchOut = tester.getRect(find.byType(LoackerPunchTile).last);
+            expect(punchOut.top, closeTo(punch.top, 0.1));
+            expect(punchOut.bottom, closeTo(punch.bottom, 0.1));
             final summary = tester.getRect(
               find.byKey(const ValueKey('home-summary-section')),
             );
             final action = tester.getRect(
               find.byKey(const ValueKey('home-action-section')),
             );
+            final recent = tester.getRect(
+              find.byKey(const ValueKey('home-recent-sales')),
+            );
+            expect(recent.top, greaterThan(action.bottom));
+            final shortcuts = tester.getRect(
+              find.byKey(const ValueKey('home-shortcuts')),
+            );
+            expect(shortcuts.top, greaterThan(header.top));
+            expect(shortcuts.bottom, lessThanOrEqualTo(header.bottom));
+            expect(shortcuts.left, greaterThanOrEqualTo(header.left));
+            expect(shortcuts.right, lessThanOrEqualTo(header.right));
             for (final gap in [
               punch.top - header.bottom,
               summary.top - punch.bottom,
               action.top - summary.bottom,
             ]) {
-              expect(gap, inInclusiveRange(5.9, 12.1));
+              expect(gap, greaterThanOrEqualTo(5.9));
             }
+            expect(action.left, closeTo(header.left, 0.1));
+            expect(action.right, closeTo(header.right, 0.1));
           }
           expect(tester.takeException(), isNull);
           final homeScroll = tester.state<ScrollableState>(
@@ -387,12 +451,23 @@ void main() {
                 )
                 .first,
           );
-          expect(homeScroll.position.maxScrollExtent, 0);
+          await tester.ensureVisible(find.text('Show More'));
+          await tester.pumpAndSettle();
+          expect(find.text('Show More').hitTestable(), findsOneWidget);
+          await tester.ensureVisible(find.text('Small Bag'));
+          await tester.pumpAndSettle();
+          expect(find.text('Small Bag').hitTestable(), findsOneWidget);
+          homeScroll.position.jumpTo(0);
+          await tester.pumpAndSettle();
           await tester.tap(find.byTooltip('More options'));
           await tester.pumpAndSettle();
           await tester.tap(find.text('Saved sales & recent sales'));
+          await tester.pump(const Duration(milliseconds: 350));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 250)),
+          );
           await tester.pumpAndSettle();
-          expect(find.text('Saved sales').hitTestable(), findsOneWidget);
+          expect(find.text('Recent sales').hitTestable(), findsOneWidget);
           expect(tester.takeException(), isNull);
         } finally {
           await tester.pumpWidget(const SizedBox.shrink());

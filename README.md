@@ -2,8 +2,6 @@
 
 ## Install or update on Android
 
-The `dev` branch is for testing. It defaults to the local API and installs on Android as **Promoter UDI Dev**, separately from the release app. GitHub release checks are off by default in dev builds. The release instructions below apply to `main`. Production APKs use `https://backenduidadmin.udiservice.com/api/v1`.
-
 Download [Promoter-Presence.apk](https://github.com/realsuraj/promoter_app/releases/latest/download/Promoter-Presence.apk) and open it on your Android device. If prompted, allow installation from the browser or file manager that opened the APK. Existing users can install the GitHub APK over the copy distributed from this workstation and keep their app data.
 
 The app checks GitHub on startup and when returning to the foreground, at most once every 30 minutes per session. A newer build opens an **App update required** dialog. You can also open **Profile → Settings → Check for updates**. Starting with 0.1.4, tap **Download update** to fetch only a patch for your installed GitHub APK. The app verifies the installed APK and the patch, then rebuilds and verifies the signed update on your device. Builds without a matching patch offer **Download full APK** as a separate choice.
@@ -18,17 +16,19 @@ Increase the build number and set the user-facing version in `pubspec.yaml`. Pus
 .\scripts\publish-android-release.ps1 -Notes 'Describe the changes in this release.'
 ```
 
-The script verifies the APK certificate and version, then compares it with the signed APKs from earlier GitHub Releases. It uploads a patch for each earlier build when the patch is smaller and reconstructs the new signed APK byte for byte. It also publishes `Promoter-Presence.apk` for first installs and manual recovery. Keep the signing key private and backed up. Future APKs must use the same signing identity for existing installations to accept the update.
+The script verifies the APK certificate and version, then compares it with the signed APK from the latest published GitHub Release. It uploads one incremental patch if it is smaller than the full APK and reconstructs the new signed APK byte for byte. It also publishes `Promoter-Presence.apk` for first installs, older builds and manual recovery. Keep the signing key private and backed up. Future APKs must use the same signing identity for existing installations to accept the update.
 
 ## Connect to the Java backend
 
-Start the API using the [shared local setup](https://github.com/realsuraj/promoter_backend/blob/dev/LOCAL-DEVELOPMENT.md). Dev builds use `http://127.0.0.1:8080/api/v1` when `API_BASE_URL` is omitted. The ADB reverse tunnel connects this address on Android to the local Java backend.
+Online sign-in is the default. IDE launches and new APK builds use `https://backenduidadmin.udiservice.com/api/v1` when `API_BASE_URL` is omitted.
 
 ```sh
 flutter build apk --debug
 ```
 
-For a connected Android phone or emulator, run `adb reverse tcp:8080 tcp:8080`, then `flutter run`. Repeat the reverse command after reconnecting the device. If the local API port differs, forward that port and pass the matching `--dart-define=API_BASE_URL=http://127.0.0.1:<port>/api/v1`. Sign in with an account from the test database.
+To use a local backend, start the service in `../udi-backend` and pass its reachable address with `--dart-define=API_BASE_URL=...`. For an Android Studio emulator using the host alias, pass `--dart-define=API_BASE_URL=http://10.0.2.2:8080/api/v1`. Sign in with the employee ID and account password issued by the administrator.
+
+For local emulator punch-in testing without GPS, use lutter run --dart-define=API_BASE_URL=http://10.0.2.2:8080/api/v1 --dart-define=EMULATOR=true. This debug-only option uses the assigned kiosk coordinates for the initial punch and skips background GPS tracking. It activates only with a localhost API URL.
 
 The app uses the Java service for authentication, products, sales, profiles, and attendance. For accounts signed in online, it uses saved data during an outage and retries eligible sales and attendance when the connection returns. Sales created from an administrator's access-file catalog keep their CSV import workflow.
 

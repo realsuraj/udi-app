@@ -16,6 +16,7 @@ class TokenStore {
   static const _punchedInAtKey = 'presence_punched_in_at';
   static const _punchedInShiftEndKey = 'presence_punched_in_shift_end';
   static const _punchedPresenceIdKey = 'presence_punched_in_id';
+  static const _punchedPhotoDoneIdKey = 'presence_punched_photo_done_id';
   static const _offlineSessionKey = 'offline_session';
   static const _importedAccessIdKey = 'imported_access_id';
   static const _offlineUserIdKey = 'offline_user_id';
@@ -47,6 +48,10 @@ class TokenStore {
       )?.toUtc();
   Future<String?> punchedPresenceId() =>
       _storage.read(key: _punchedPresenceIdKey);
+  Future<bool> hasAttendancePhotoFor(String presenceId) async =>
+      await _storage.read(key: _punchedPhotoDoneIdKey) == presenceId;
+  Future<void> markAttendancePhotoDone(String presenceId) =>
+      _storage.write(key: _punchedPhotoDoneIdKey, value: presenceId);
   Future<bool> isPunchedInFor(DateTime shiftEnd) async {
     final punchedAt = await punchedInAt();
     final savedShiftEnd = await punchedInShiftEnd();
@@ -79,6 +84,7 @@ class TokenStore {
     await _storage.delete(key: _punchedInAtKey);
     await _storage.delete(key: _punchedInShiftEndKey);
     await _storage.delete(key: _punchedPresenceIdKey);
+    await _storage.delete(key: _punchedPhotoDoneIdKey);
   }
 
   Future<String> locationDeviceId() async {
@@ -95,6 +101,24 @@ class TokenStore {
   Future<void> setLastLoginName(String loginName) =>
       _storage.write(key: _lastLoginNameKey, value: loginName);
   Future<String?> lastLoginName() => _storage.read(key: _lastLoginNameKey);
+
+  Future<Map<String, dynamic>> trackerPreferences(String user) async {
+    final value = await _storage.read(key: 'tracker_preferences_$user');
+    if (value == null) return {};
+    try {
+      return Map<String, dynamic>.from(jsonDecode(value) as Map);
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> saveTrackerPreferences(
+    String user,
+    Map<String, dynamic> value,
+  ) => _storage.write(
+    key: 'tracker_preferences_$user',
+    value: jsonEncode(value),
+  );
 
   Future<String?> userId() async {
     if (await isOfflineSession()) return _storage.read(key: _offlineUserIdKey);
@@ -155,6 +179,7 @@ class TokenStore {
     await _storage.delete(key: _punchedInAtKey);
     await _storage.delete(key: _punchedInShiftEndKey);
     await _storage.delete(key: _punchedPresenceIdKey);
+    await _storage.delete(key: _punchedPhotoDoneIdKey);
     await _storage.delete(key: _lastLoginNameKey);
     await clearOfflineSession();
   }

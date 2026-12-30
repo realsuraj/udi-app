@@ -86,6 +86,26 @@ class AttendanceTrackingService {
     }
   }
 
+  static Future<String?> accessIssue() async {
+    final permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.whileInUse) {
+      return 'BACKGROUND_PERMISSION_REQUIRED';
+    }
+    if (permission != LocationPermission.always) return 'PERMISSION_REQUIRED';
+    if (!await Geolocator.isLocationServiceEnabled()) return 'GPS_DISABLED';
+    if (await Geolocator.getLocationAccuracy() !=
+        LocationAccuracyStatus.precise) {
+      return 'PRECISE_REQUIRED';
+    }
+    return null;
+  }
+
+  Future<String?> checkAndReportAccess() async {
+    final issue = await accessIssue();
+    if (issue != null) unawaited(_reportStatus(issue));
+    return issue;
+  }
+
   static Future<String?> androidTrackingStatus() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
     try {
@@ -218,13 +238,17 @@ class AttendanceTrackingService {
         shiftEnd != null &&
         punchedAt.isBefore(now) &&
         now.isBefore(shiftEnd)) {
-      await start();
+      if (!_api.emulatorGpsBypass) await start();
     }
   }
 
-  Future<void> start() async {
+  Future<void> start() => _start();
+
+  Future<void> _start({
+    ({String ownerId, PromoterProfile assigned})? punch,
+  }) async {
     if (_authorizationTimer != null) {
-      await _refreshAuthorization();
+      await _refreshAuthorization(punch: punch);
       return;
     }
     _authorizationTimer = Timer.periodic(
@@ -235,7 +259,7 @@ class AttendanceTrackingService {
         }),
       ),
     );
-    await _refreshAuthorization();
+    await _refreshAuthorization(punch: punch);
   }
 
   Future<({String ownerId, PromoterProfile assigned})> _assignment() async {
@@ -260,9 +284,11 @@ class AttendanceTrackingService {
     return (ownerId: ownerId, assigned: PromoterProfile.fromJson(cached));
   }
 
-  Future<void> checkPunchInKiosk() async {
+  Future<({String ownerId, PromoterProfile assigned})>
+  checkPunchInKiosk() async {
     final assignment = await _assignment();
     _requireKiosk(assignment.assigned);
+    return assignment;
   }
 
   void _requireKiosk(PromoterProfile profile) {
@@ -314,9 +340,32 @@ class AttendanceTrackingService {
     );
   }
 
-  Future<void> punchIn() async {
-    final (:ownerId, :assigned) = await _assignment();
-    _requireKiosk(assigned);
+  Future<void> punchIn({
+    Future<bool> Function()? requestAccess,
+    Future<bool> Function(String owner, String punchId, Position? position)?
+    beforePunch,
+  }) async {
+    final emulatorGps = _api.emulatorGpsBypass;
+    var assignment = await checkPunchInKiosk();
+    final profileAge = Stopwatch()..start();
+    var accessGranted = emulatorGps || requestAccess == null;
+    if (!accessGranted) {
+      try {
+        accessGranted = await requestAccess!();
+      } on Exception {
+        if (beforePunch == null) rethrow;
+      }
+    }
+    if (!accessGranted && beforePunch == null) return;
+    if (await _tokens.userId() != assignment.ownerId) {
+      throw StateError('Sign in again before punching in.');
+    }
+    // Permission dialogs can keep the app away for an entire refresh interval.
+    if (profileAge.elapsed >= const Duration(seconds: 30)) {
+      assignment = await checkPunchInKiosk();
+      profileAge.reset();
+    }
+    final (:ownerId, :assigned) = assignment;
     final queue = await _queue;
     final now = DateTime.now().toUtc();
     final day = LocalAttendanceDay.fromProfile(assigned, now);
@@ -336,18 +385,113 @@ class AttendanceTrackingService {
         // The device can still check its saved punches while disconnected.
       }
     }
-    if (!await _tokens.locationConsentGiven()) {
+    final previous = await queue.openPresenceId(ownerId);
+    final previousEnd = await _tokens.punchedInShiftEnd();
+    if (previous != null && previousEnd != null && now.isBefore(previousEnd)) {
+      throw StateError('Punch out of your current shift first.');
+    }
+
+    final presenceId = const Uuid().v4();
+    Position? position;
+    if (accessGranted) {
+      try {
+        position = await _punchPosition(
+          assigned,
+          emulatorGps,
+          accessAlreadyChecked: requestAccess != null,
+        );
+      } on Exception {
+        if (beforePunch == null) rethrow;
+      } on StateError {
+        if (beforePunch == null) rethrow;
+      }
+    }
+    if (beforePunch != null &&
+        !await beforePunch(ownerId, presenceId, position))
+      return;
+    if (await _tokens.userId() != ownerId) {
+      throw StateError('Sign in again before punching in.');
+    }
+    final started = beforePunch == null ? position!.timestamp : DateTime.now();
+    final punchedAt = DateTime.fromMillisecondsSinceEpoch(
+      started.millisecondsSinceEpoch,
+      isUtc: true,
+    );
+    if (previous != null) {
+      await queue.checkOut(
+        ownerId,
+        previous,
+        at:
+            previousEnd != null && previousEnd.isBefore(punchedAt)
+                ? previousEnd
+                : punchedAt,
+      );
+    }
+    // A fix taken before the cameras opened is separate from the start time.
+    // The server requires a linked GPS sample to be at or after punch-in.
+    final event =
+        position == null
+            ? null
+            : await _locationEvent(
+              queue,
+              assigned,
+              position,
+              punchedAt,
+              presenceId,
+            );
+    if (position != null && position.timestamp.isBefore(punchedAt)) {
+      event!.remove('punchedAt');
+    }
+    await queue.checkIn(
+      ownerId,
+      presenceId,
+      at: punchedAt,
+      locationEvent: event,
+    );
+    await _tokens.savePunchIn(
+      punchedAt,
+      punchedAt.add(const Duration(hours: 24)),
+      presenceId: presenceId,
+    );
+    // Keep the scoped credential from the punch check if connectivity drops
+    // between the first fix and the profile refresh.
+    _uploadToken = assigned.locationUploadToken;
+    if ((emulatorGps || !accessGranted) && !await _tokens.isOfflineSession()) {
+      unawaited(_syncPunches(ownerId));
+      if (position != null) {
+        unawaited(_syncPending(ownerId).catchError((Object _) {}));
+      }
+    }
+    if (!emulatorGps && accessGranted) {
+      await _start(
+        punch:
+            profileAge.elapsed < const Duration(seconds: 30)
+                ? assignment
+                : null,
+      );
+    }
+  }
+
+  Future<Position> _punchPosition(
+    PromoterProfile assigned,
+    bool emulatorGps, {
+    bool accessAlreadyChecked = false,
+  }) async {
+    if (!emulatorGps && !await _tokens.locationConsentGiven()) {
       throw StateError('Enable location access before punching in.');
     }
-    if (!await Geolocator.isLocationServiceEnabled()) {
+    if (!emulatorGps && !await Geolocator.isLocationServiceEnabled()) {
       throw StateError('Turn on GPS before punching in.');
     }
-    if (await Geolocator.checkPermission() != LocationPermission.always ||
-        await Geolocator.getLocationAccuracy() !=
-            LocationAccuracyStatus.precise) {
+    if (!emulatorGps &&
+        (await Geolocator.checkPermission() != LocationPermission.always ||
+            await Geolocator.getLocationAccuracy() !=
+                LocationAccuracyStatus.precise)) {
       throw StateError('Allow precise background location before punching in.');
     }
-    if (defaultTargetPlatform == TargetPlatform.android) {
+    if (!emulatorGps &&
+        !accessAlreadyChecked &&
+        defaultTargetPlatform == TargetPlatform.android) {
       final allowed = await const MethodChannel(
         'promoter_kiosk/notifications',
       ).invokeMethod<bool>('requestAttendanceNotificationPermission');
@@ -358,24 +502,52 @@ class AttendanceTrackingService {
       }
     }
 
-    final previous = await queue.openPresenceId(ownerId);
-    final previousEnd = await _tokens.punchedInShiftEnd();
-    if (previous != null && previousEnd != null && now.isBefore(previousEnd)) {
-      throw StateError('Punch out of your current shift first.');
-    }
-
     final Position position;
-    try {
-      position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 30),
-        ),
+    if (emulatorGps) {
+      position = Position(
+        longitude: assigned.longitude!,
+        latitude: assigned.latitude!,
+        timestamp: DateTime.now(),
+        accuracy: 5,
+        altitude: 0,
+        altitudeAccuracy: 1,
+        heading: 0,
+        headingAccuracy: 1,
+        speed: 0,
+        speedAccuracy: 0,
       );
-    } on TimeoutException {
-      throw StateError(
-        'GPS could not get a location. Move to an open area and retry.',
-      );
+    } else {
+      Position? recent;
+      try {
+        recent = await Geolocator.getLastKnownPosition().timeout(
+          const Duration(milliseconds: 500),
+          onTimeout: () => null,
+        );
+      } catch (_) {}
+      final recentFresh =
+          recent != null &&
+          !recent.isMocked &&
+          recent.accuracy > 0 &&
+          recent.accuracy <= 50 &&
+          !DateTime.now().toUtc().difference(recent.timestamp.toUtc()).isNegative &&
+          DateTime.now().toUtc().difference(recent.timestamp.toUtc()) <=
+              const Duration(seconds: 20);
+      if (recentFresh) {
+        position = recent;
+      } else {
+        try {
+          position = await Geolocator.getCurrentPosition(
+            locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.high,
+              timeLimit: Duration(seconds: 15),
+            ),
+          );
+        } on TimeoutException {
+          throw StateError(
+            'GPS could not get a location. Move to an open area and retry.',
+          );
+        }
+      }
     }
     final capturedAt = position.timestamp.toUtc();
     final age = DateTime.now().toUtc().difference(capturedAt);
@@ -391,46 +563,7 @@ class AttendanceTrackingService {
         'GPS did not return a fresh location. Try punching in again.',
       );
     }
-    if (await _tokens.userId() != ownerId) {
-      throw StateError('Sign in again before punching in.');
-    }
-    final punchedAt = DateTime.fromMillisecondsSinceEpoch(
-      capturedAt.millisecondsSinceEpoch,
-      isUtc: true,
-    );
-    if (previous != null) {
-      await queue.checkOut(
-        ownerId,
-        previous,
-        at:
-            previousEnd != null && previousEnd.isBefore(punchedAt)
-                ? previousEnd
-                : punchedAt,
-      );
-    }
-    final presenceId = const Uuid().v4();
-    final event = await _locationEvent(
-      queue,
-      assigned,
-      position,
-      punchedAt,
-      presenceId,
-    );
-    await queue.checkIn(
-      ownerId,
-      presenceId,
-      at: punchedAt,
-      locationEvent: event,
-    );
-    await _tokens.savePunchIn(
-      punchedAt,
-      punchedAt.add(const Duration(hours: 24)),
-      presenceId: presenceId,
-    );
-    // Keep the scoped credential from the punch check if connectivity drops
-    // between the first fix and the profile refresh.
-    _uploadToken = assigned.locationUploadToken;
-    await start();
+    return position;
   }
 
   Future<void> punchOut() async {
@@ -460,7 +593,9 @@ class AttendanceTrackingService {
     await _stopPositionStream(stopNative: stopNative);
   }
 
-  Future<void> _refreshAuthorization() async {
+  Future<void> _refreshAuthorization({
+    ({String ownerId, PromoterProfile assigned})? punch,
+  }) async {
     if (_checkingAuthorization || _authorizationTimer == null) return;
     _checkingAuthorization = true;
     final generation = _generation;
@@ -482,26 +617,31 @@ class AttendanceTrackingService {
         }
         assigned = PromoterProfile.fromJson(cached);
       } else {
-        await reconcileAttendanceResets();
+        final reuse = punch != null && punch.ownerId == ownerId;
+        if (!reuse) await reconcileAttendanceResets();
         if (_authorizationTimer == null || generation != _generation) return;
         unawaited(_syncPunches(ownerId));
         // Network backlogs must not block the start of sampling.
         unawaited(_syncPending(ownerId).catchError((Object _) {}));
-        // The server schedule is the source of truth for online tracking.
-        PromoterProfile fetched;
-        try {
-          fetched = await _api.getPromoterProfile();
-          await (await _queue).saveProfile(ownerId, fetched.toJson());
-        } on DioException catch (error) {
-          final status = error.response?.statusCode;
-          if (status != null && status < 500) rethrow;
-          final cached = await (await _queue).localProfile(ownerId);
-          if (cached == null) rethrow;
-          fetched = PromoterProfile.fromJson(cached);
+        if (reuse) {
+          assigned = punch.assigned;
+        } else {
+          // The server schedule is the source of truth for online tracking.
+          PromoterProfile fetched;
+          try {
+            fetched = await _api.getPromoterProfile();
+            await (await _queue).saveProfile(ownerId, fetched.toJson());
+          } on DioException catch (error) {
+            final status = error.response?.statusCode;
+            if (status != null && status < 500) rethrow;
+            final cached = await (await _queue).localProfile(ownerId);
+            if (cached == null) rethrow;
+            fetched = PromoterProfile.fromJson(cached);
+          }
+          assigned = fetched;
+          if (fetched.locationUploadToken != null)
+            _uploadToken = fetched.locationUploadToken;
         }
-        assigned = fetched;
-        if (fetched.locationUploadToken != null)
-          _uploadToken = fetched.locationUploadToken;
       }
       final profile = assigned;
       if (!profile.hasLocationAndShift || !profile.hasGeofence) {
@@ -529,21 +669,12 @@ class AttendanceTrackingService {
       _authorizationLifetime = lifetime;
       _trackingProfile = profile;
       _sampleIntervalMinutes = profile.presenceIntervalMinutes;
-      if (defaultTargetPlatform != TargetPlatform.android &&
-          !await Geolocator.isLocationServiceEnabled()) {
+      final issue = await accessIssue();
+      if (issue != null &&
+          !(issue == 'GPS_DISABLED' &&
+              defaultTargetPlatform == TargetPlatform.android)) {
         await _stopPositionStream();
-        if (!offlineMode) await _reportStatus('GPS_DISABLED');
-        return;
-      }
-      if (await Geolocator.checkPermission() != LocationPermission.always) {
-        await _stopPositionStream();
-        if (!offlineMode) await _reportStatus('PERMISSION_REQUIRED');
-        return;
-      }
-      if (await Geolocator.getLocationAccuracy() !=
-          LocationAccuracyStatus.precise) {
-        await _stopPositionStream();
-        if (!offlineMode) await _reportStatus('PERMISSION_REQUIRED');
+        if (!offlineMode) unawaited(_reportStatus(issue));
         return;
       }
       if (_authorizationTimer == null || generation != _generation) return;
@@ -576,6 +707,15 @@ class AttendanceTrackingService {
           await _android.invokeMethod<void>('start', configuration);
           _nativeConfiguration = encoded;
         }
+        if (!offlineMode) {
+          if (issue != null) {
+            unawaited(_reportStatus(issue));
+          } else if (await isBackgroundRestricted()) {
+            unawaited(_reportStatus('BACKGROUND_RESTRICTED'));
+          } else if (stopped) {
+            unawaited(_reportStatus('SERVICE_STOPPED'));
+          }
+        }
         return;
       }
       if (_positionSubscription != null) return;
@@ -593,8 +733,15 @@ class AttendanceTrackingService {
         await _stopPositionStream();
         rethrow;
       }
-    } on PlatformException {
+    } on PlatformException catch (error) {
       await _stopPositionStream();
+      unawaited(
+        _reportStatus(
+          error.message?.toLowerCase().contains('notification') == true
+              ? 'NOTIFICATIONS_DISABLED'
+              : 'SERVICE_START_FAILED',
+        ),
+      );
       rethrow;
     } catch (_) {
       await _stopPositionStream();
@@ -806,7 +953,9 @@ class AttendanceTrackingService {
 
   Future<void> _reportStatus(String status) async {
     try {
-      await _api.reportLocationStatus(status);
+      final id = await _tokens.punchedPresenceId();
+      if (id == null || await _tokens.isOfflineSession()) return;
+      await _api.reportLocationStatus(status, id);
     } catch (_) {}
   }
 }

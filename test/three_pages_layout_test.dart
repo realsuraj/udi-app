@@ -224,8 +224,8 @@ void main() {
                         body: IndexedStack(
                           index: selected,
                           children: const [
-                            SizedBox(),
                             SalesHistoryScreen(),
+                            SizedBox(),
                             ProductsScreen(),
                             ProfileScreen(),
                           ],
@@ -244,19 +244,22 @@ void main() {
         await _settleStorage(tester);
         await tester.runAsync(
           () => precacheImage(
-            const AssetImage('assets/loacker/logo_white.png'),
+            const AssetImage('assets/branding/udi_employer_logo.png'),
             tester.element(find.byType(ProductsScreen)),
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('In Stock'), findsWidgets);
-        expect(find.text('Out of Stock'), findsOneWidget);
+        expect(find.textContaining('Saved kiosk stock: 7 '), findsOneWidget);
+        expect(find.textContaining('Saved kiosk stock: 0 '), findsOneWidget);
         expect(find.text('Import products'), findsNothing);
         expect(tester.takeException(), isNull);
         final suffix = '${scenario.size.width.toInt()}-${scenario.scale}';
         await _capturePage(tester, 'products-$suffix');
 
-        await tester.tap(find.text('History'));
+        expect(find.text('History'), findsNothing);
+        expect(find.text('Kiosk'), findsOneWidget);
+        expect(find.text('Back office'), findsOneWidget);
+        await tester.tap(find.text('Sales'));
         await _settleStorage(tester);
         expect(find.text('#ORD-DAD97A61'), findsOneWidget);
         expect(find.text('#ORD-YESTER01'), findsNothing);
@@ -328,11 +331,15 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('amit@example.com'), findsOneWidget);
-        expect(find.text('Not set by administrator'), findsOneWidget);
+        expect(find.text('Not registered'), findsOneWidget);
         expect(tester.takeException(), isNull);
         await _capturePage(tester, 'profile-$suffix');
         expect(find.text('Connection Mode'), findsNothing);
-        await tester.ensureVisible(find.text('Settings'));
+        await tester.scrollUntilVisible(
+          find.text('Settings'),
+          180,
+          scrollable: find.byType(Scrollable).hitTestable().first,
+        );
         await tester.pumpAndSettle();
         expect(find.text('Record every minute'), findsNothing);
         expect(find.text('GPS-verified presence'), findsNothing);

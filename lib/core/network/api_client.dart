@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 
 import '../security/token_store.dart';
 import '../../features/authentication/domain/auth_tokens.dart';
@@ -12,11 +13,13 @@ import '../../features/sales/domain/promoter_models.dart';
 class ApiClient {
   static const _defaultBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://127.0.0.1:8080/api/v1',
+    defaultValue: 'https://backenduidadmin.udiservice.com/api/v1',
   );
+  static const _emulatorGpsRequested = bool.fromEnvironment('EMULATOR');
 
   ApiClient(this._tokens, {String baseUrl = _defaultBaseUrl})
-    : _dio = Dio(
+    : _baseUrl = baseUrl,
+      _dio = Dio(
         BaseOptions(
           baseUrl: baseUrl,
           connectTimeout: const Duration(seconds: 12),
@@ -103,6 +106,15 @@ class ApiClient {
     _dio.interceptors.add(backendGuard);
   }
 
+  final String _baseUrl;
+
+  bool get emulatorGpsBypass =>
+      kDebugMode &&
+      _emulatorGpsRequested &&
+      (Uri.tryParse(_baseUrl)?.host == '10.0.2.2' ||
+          Uri.tryParse(_baseUrl)?.host == 'localhost' ||
+          Uri.tryParse(_baseUrl)?.host == '127.0.0.1');
+
   final TokenStore _tokens;
   final Dio _dio;
   final Dio _publicDio;
@@ -158,6 +170,13 @@ class ApiClient {
     );
   }
 
+  Future<void> deleteTracker(String tracker, int serial, int revision) async {
+    await _dio.delete(
+      '/admin/trackers/$tracker/$serial',
+      queryParameters: {'revision': revision},
+    );
+  }
+
   Future<Uint8List> trackerPhoto(String tracker, int serial) async {
     final response = await _dio.get<List<int>>(
       '/admin/trackers/$tracker/$serial/photo',
@@ -210,6 +229,15 @@ class ApiClient {
       data: {'currentPassword': currentPassword, 'newPassword': newPassword},
     );
     return AuthTokens.fromJson(response.data!);
+  }
+
+  Future<double> getCurrentIncentive() async {
+    final response = await _dio.get<List<dynamic>>('/promoter/incentives');
+    return (response.data ?? []).fold<double>(
+      0,
+      (total, item) =>
+          total + ((item['earned_amount'] as num?)?.toDouble() ?? 0),
+    );
   }
 
   Future<SalesSummary> getSummary() async {
@@ -284,10 +312,14 @@ class ApiClient {
 
   Future<({List<PromoterPhoto> items, String? nextBefore})> getMyPhotos({
     String? before,
+    String? kind,
   }) async {
     final response = await _dio.get<Map<String, dynamic>>(
       '/promoter/photos',
-      queryParameters: {if (before != null) 'before': before},
+      queryParameters: {
+        if (before != null) 'before': before,
+        if (kind != null) 'kind': kind,
+      },
     );
     final page = response.data!;
     return (
@@ -400,10 +432,10 @@ class ApiClient {
         .toList(growable: false);
   }
 
-  Future<void> reportLocationStatus(String status) async {
+  Future<void> reportLocationStatus(String status, String presenceId) async {
     await _dio.post<void>(
       '/promoter/location-status',
-      data: {'status': status},
+      data: {'status': status, 'presenceId': presenceId},
     );
   }
 
@@ -469,10 +501,14 @@ class ApiClient {
   Future<String> recordSaleItems({
     required List<Map<String, Object>> items,
     required String idempotencyKey,
+    DateTime? createdAt,
   }) async {
     final response = await _dio.post<Map<String, dynamic>>(
       '/sales',
-      data: {'items': items},
+      data: {
+        'items': items,
+        if (createdAt != null) 'createdAt': createdAt.toUtc().toIso8601String(),
+      },
       options: Options(headers: {'Idempotency-Key': idempotencyKey}),
     );
     return response.data!['transactionId'] as String;

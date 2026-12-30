@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
 // ignore_for_file: deprecated_member_use
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
@@ -19,12 +22,15 @@ import '../../../core/widgets/loacker_page.dart';
 import '../../../core/widgets/shimmer_loading.dart';
 import '../../attendance/data/attendance_tracking_service.dart';
 import '../../attendance/presentation/attendance_break_controls.dart';
-import '../../attendance/presentation/coordinate_approval_badge.dart';
 import '../../attendance/presentation/kiosk_coordinates_dialog.dart';
 import '../../attendance/presentation/kiosk_presence_timers.dart';
 import '../../attendance/presentation/location_setup_screen.dart';
+import '../../inventory/data/inventory_sync.dart';
 import '../../navigation/promoter_navigation.dart';
 import '../../profile/presentation/promoter_photo_upload.dart';
+import '../../profile/presentation/promoter_photo_gallery.dart';
+import '../../../core/widgets/share_image_button.dart';
+import 'daily_sales_image.dart';
 import '../data/offline_sales_queue.dart';
 import '../data/return_export_service.dart';
 import '../data/sales_orders.dart';
@@ -49,7 +55,8 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
   late final StreamSubscription<int> _productsRevisionSubscription;
   late Future<SalesSummary> _summary;
   late final SalesOrders _orders;
-  late final Stream<SalesOrdersSnapshot> _recentSales;
+  late final Stream<SalesOrdersSnapshot> _homeRecentOrders;
+
   late Future<List<Product>> _products;
   late Future<PromoterProfile> _profile;
   late final Future<OfflineSalesQueue> _offlineQueue;
@@ -67,9 +74,16 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
   DateTime? _punchedInAt;
   DateTime? _punchedShiftEnd;
   String? _punchedPresenceId;
+  bool _attendancePhotoDone = false;
+  bool _checkingAttendancePhoto = false;
   bool _punchBusy = false;
   bool _attendanceBackgroundRestricted = false;
   List<Map<String, Object>> _cartItems = [];
+
+  static const _notificationsChannel = MethodChannel(
+    'promoter_kiosk/notifications',
+  );
+  bool _punchOutPromptOpen = false;
 
   @override
   void initState() {
@@ -77,6 +91,16 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     _api = context.read<ApiClient>();
     _tokens = context.read<TokenStore>();
     unawaited(_loadPunchState());
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      _notificationsChannel.setMethodCallHandler((call) async {
+        if (call.method == 'punchOutRequested') {
+          unawaited(_consumePendingPunchOut());
+        }
+      });
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(_consumePendingPunchOut()),
+      );
+    }
     _productsRevisionSubscription = context
         .read<ProductsRevisionCubit>()
         .stream
@@ -84,12 +108,13 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     _orders = context.read<SalesOrders>();
     _offlineQueue = _orders.queue;
     _ownerId = _tokens.userId();
+    _homeRecentOrders = _orders.watch(_ownerId);
     WidgetsBinding.instance.addObserver(this);
     _connectivitySubscription = Connectivity().onConnectivityChanged.listen(
       _onConnectivityChanged,
     );
     _products = _loadLocalProducts();
-    _recentSales = _orders.watch(_ownerId, limit: 5);
+
     _summary = _loadLocalSummary();
     _profile = _loadLocalProfile();
     _onlineRetryTimer = Timer.periodic(const Duration(seconds: 30), (_) {
@@ -102,13 +127,18 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
         unawaited(_refreshAndSync());
       } else {
         unawaited(_checkCoordinateApproval());
+        if (mounted) {
+          setState(() {
+            _summary = _loadLocalSummary();
+          });
+        }
       }
     });
     unawaited(_checkConnectivity().then((_) => _initializeScreen()));
     unawaited(_loadQueuedSales());
   }
 
-  Widget _attendancePunchCard({double tileHeight = 104}) {
+  Widget _attendancePunchCard({double tileHeight = 104, bool compact = false}) {
     final punchedIn = _isPunchedIn;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -125,79 +155,160 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
             ),
           ),
         ],
-        Row(
-          children: [
-            Expanded(
-              child: LoackerPunchTile(
-                height: tileHeight,
-                filled: true,
-                icon: Icons.location_on_outlined,
-                label: _punchBusy && !punchedIn ? 'Please wait...' : 'Punch In',
-                subtitle: '(Start Shift)',
-                subtitleWidget:
-                    punchedIn
-                        ? Semantics(
-                          label: 'Time on shift',
-                          child: _PunchElapsedTime(
-                            startedAt: _punchedInAt!,
-                            shiftEnd: _punchedShiftEnd!,
-                            onShiftExpired: () {
-                              if (mounted) setState(() {});
-                            },
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              fontFamily: 'Roboto',
+        if (!compact) ...[
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Attendance',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: loackerInk,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                decoration: BoxDecoration(
+                  color:
+                      punchedIn
+                          ? const Color(0xFFE5F3E7)
+                          : const Color(0xFFF0F1F3),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  _punchBusy
+                      ? 'Processing…'
+                      : punchedIn
+                      ? 'Shift active'
+                      : 'Ready to punch in',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color:
+                        punchedIn
+                            ? const Color(0xFF276720)
+                            : const Color(0xFF686E7C),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+        ],
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: LoackerPunchTile(
+                  height: tileHeight,
+                  filled: true,
+                  label:
+                      _punchBusy && !punchedIn ? 'Punching in…' : 'Punch In',
+                  subtitle: '00:00:00',
+                  subtitleWidget:
+                      punchedIn
+                          ? Semantics(
+                            label: 'Time on shift',
+                            child: _PunchElapsedTime(
+                              startedAt: _punchedInAt!,
+                              shiftEnd: _punchedShiftEnd!,
+                              onShiftExpired: () {
+                                if (mounted) setState(() {});
+                              },
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                fontFamily: 'Roboto',
+                              ),
                             ),
-                          ),
-                        )
-                        : null,
-                onPressed: _punchBusy || punchedIn ? null : _punchIn,
+                          )
+                          : null,
+                  onPressed: _punchBusy || punchedIn ? null : _punchIn,
+                ),
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: LoackerPunchTile(
-                height: tileHeight,
-                filled: false,
-                icon: Icons.logout_outlined,
-                label: _punchBusy && punchedIn ? 'Please wait...' : 'Punch Out',
-                subtitle: '(End Shift)',
-                onPressed: _punchBusy || !punchedIn ? null : _punchOut,
+              const SizedBox(width: 12),
+              Expanded(
+                child: LoackerPunchTile(
+                  height: tileHeight,
+                  filled: false,
+                  label:
+                      _punchBusy && punchedIn ? 'Punching out…' : 'Punch Out',
+                  subtitle: '00:00:00',
+                  onPressed: _punchBusy || !punchedIn ? null : _punchOut,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-        if (punchedIn)
-          KioskPresenceTimers(
-            key: ValueKey((_punchedInAt, _punchedPresenceId)),
-            queue: _offlineQueue,
-            ownerId: _ownerId,
-            presenceId: _punchedPresenceId,
-            punchedAt: _punchedInAt!,
-            punchEnd: _punchedShiftEnd!,
-          ),
-        if (punchedIn && _punchedPresenceId != null && !_isOfflineMode)
-          AttendanceBreakControls(
-            key: ValueKey(_punchedPresenceId),
-            api: _api,
-            presenceId: _punchedPresenceId!,
-            online: _hasNetwork,
-            punchBusy: _punchBusy,
-          ),
-        if (punchedIn && !_isOfflineMode)
-          OutlinedButton.icon(
-            onPressed:
-                _punchBusy
-                    ? null
-                    : () =>
-                        PunchInNotification(addMore: true).dispatch(context),
-            icon: const Icon(Icons.add_a_photo_outlined),
-            label: const Text('Add store photos to attendance'),
-          ),
       ],
     );
   }
+
+  Widget _attendanceCardActions() {
+    if (_isPunchedIn && _punchedPresenceId != null && !_isOfflineMode) {
+      return AttendanceBreakControls(
+        key: ValueKey(_punchedPresenceId),
+        api: _api,
+        presenceId: _punchedPresenceId!,
+        online: _hasNetwork,
+        punchBusy: _punchBusy,
+        trailingActions: _attendanceShortcuts(),
+      );
+    }
+    return LoackerShortcutRow(
+      actions: [
+        const LoackerShortcut(
+          icon: Icons.coffee_outlined,
+          label: 'Take Break',
+          description: 'Punch in online to take a break',
+          onPressed: null,
+        ),
+        ..._attendanceShortcuts(),
+      ],
+    );
+  }
+
+  List<Widget> _attendanceShortcuts() => [
+    LoackerShortcut(
+      icon: Icons.warning_amber_rounded,
+      label: 'Report Issue',
+      onPressed: _reportIssue,
+    ),
+    LoackerShortcut(
+      icon: Icons.add_a_photo_outlined,
+      label: 'Attendance Photo',
+      done: _isPunchedIn && _attendancePhotoDone,
+      description:
+          _isPunchedIn && _attendancePhotoDone
+              ? 'Attendance photo uploaded'
+              : 'Capture or share attendance photos',
+      onPressed:
+          _isPunchedIn &&
+                  !_isOfflineMode &&
+                  !_punchBusy &&
+                  !_attendancePhotoDone
+              ? () => PunchInNotification(
+                onUploaded: () {
+                  if (mounted) {
+                    setState(() => _attendancePhotoDone = true);
+                  }
+                },
+              ).dispatch(context)
+              : _isOfflineMode ||
+                  _punchBusy ||
+                  (_isPunchedIn && _attendancePhotoDone)
+              ? null
+              : () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder:
+                      (_) => const PromoterPhotoGallery(attendanceOnly: true),
+                ),
+              ),
+    ),
+  ];
 
   void _onProductsRevision() {
     if (mounted)
@@ -219,12 +330,63 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_loadPunchState());
+      unawaited(_consumePendingPunchOut());
       unawaited(_checkConnectivity().then((_) => _initializeScreen()));
+    }
+  }
+
+  Future<void> _consumePendingPunchOut() async {
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        _punchOutPromptOpen) {
+      return;
+    }
+    try {
+      final pending =
+          await _notificationsChannel.invokeMethod<bool>(
+            'consumePendingPunchOut',
+          ) ??
+          false;
+      if (!pending || !mounted) return;
+      await _loadPunchState(reconcile: false);
+      if (!mounted || !_isPunchedIn || _punchBusy) return;
+      _punchOutPromptOpen = true;
+      final confirm =
+          await showDialog<bool>(
+            context: context,
+            builder:
+                (context) => AlertDialog(
+                  title: const Text('Punch out?'),
+                  content: const Text(
+                    'Do you want to end your current shift and punch out now?',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      child: const Text('Punch out'),
+                    ),
+                  ],
+                ),
+          ) ??
+          false;
+      _punchOutPromptOpen = false;
+      if (confirm && mounted && _isPunchedIn) {
+        await _punchOut();
+      }
+    } catch (_) {
+      _punchOutPromptOpen = false;
     }
   }
 
   @override
   void dispose() {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      _notificationsChannel.setMethodCallHandler(null);
+    }
     _onlineRetryTimer?.cancel();
     unawaited(_productsRevisionSubscription.cancel());
     WidgetsBinding.instance.removeObserver(this);
@@ -232,18 +394,22 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  Future<void> _loadPunchState() async {
+  Future<void> _loadPunchState({bool reconcile = true}) async {
     if (!mounted) return;
-    try {
-      await context
-          .read<AttendanceTrackingService>()
-          .reconcileAttendanceResets();
-    } catch (_) {
-      // Keep locally recorded punch state when the server is unavailable.
+    if (reconcile) {
+      try {
+        await context
+            .read<AttendanceTrackingService>()
+            .reconcileAttendanceResets();
+      } catch (_) {
+        // Keep locally recorded punch state when the server is unavailable.
+      }
     }
     final punchedInAt = await _tokens.punchedInAt();
     final shiftEnd = await _tokens.punchedInShiftEnd();
     final presenceId = await _tokens.punchedPresenceId();
+    final photoDone =
+        presenceId != null && await _tokens.hasAttendancePhotoFor(presenceId);
     final backgroundRestricted =
         await AttendanceTrackingService.isBackgroundRestricted();
     if (!mounted) return;
@@ -251,8 +417,36 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
       _punchedInAt = punchedInAt;
       _punchedShiftEnd = shiftEnd;
       _punchedPresenceId = presenceId;
+      _attendancePhotoDone = photoDone;
       _attendanceBackgroundRestricted = backgroundRestricted;
     });
+    if (presenceId != null && !photoDone && _isPunchedIn) {
+      unawaited(_syncAttendancePhotoStatus(presenceId));
+    }
+  }
+
+  Future<void> _syncAttendancePhotoStatus(String presenceId) async {
+    if (_checkingAttendancePhoto || _isOfflineMode || !_hasNetwork) return;
+    _checkingAttendancePhoto = true;
+    try {
+      final owner = await _ownerId;
+      if (owner == null || await _tokens.userId() != owner) return;
+      final page = await _api.getMyPhotos(kind: 'PUNCH_IN');
+      final hasPhoto = page.items.any((photo) => photo.punchId == presenceId);
+      if (!hasPhoto) return;
+      if (await _tokens.userId() != owner ||
+          await _tokens.punchedPresenceId() != presenceId) {
+        return;
+      }
+      await _tokens.markAttendancePhotoDone(presenceId);
+      if (mounted && _punchedPresenceId == presenceId) {
+        setState(() => _attendancePhotoDone = true);
+      }
+    } catch (_) {
+      // Retry on the next refresh or resume when online.
+    } finally {
+      _checkingAttendancePhoto = false;
+    }
   }
 
   bool get _isPunchedIn {
@@ -270,16 +464,64 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     setState(() => _punchBusy = true);
     try {
       final attendance = context.read<AttendanceTrackingService>();
-      await attendance.checkPunchInKiosk();
-      if (!mounted) return;
-      if (!await ensureAttendanceLocationAccess(context) || !mounted) return;
+      List<AttendancePhoto>? photos;
+      String? photoOwner;
+      String? photoPunchId;
       try {
-        await attendance.punchIn();
+        await attendance.punchIn(
+          beforePunch: (owner, punchId, position) async {
+            if (!mounted) return false;
+            if (await _tokens.isOfflineSession()) {
+              if (!mounted) return false;
+              return _confirmTimeOnly(
+                'Photo upload requires an online account. Start the timer without photos?',
+              );
+            }
+            if (!mounted) return false;
+            if (position == null) {
+              return _confirmTimeOnly(
+                'Location could not be captured. Start the timer without a GPS fix or photos?',
+              );
+            }
+            photoOwner = owner;
+            photoPunchId = punchId;
+            while (mounted) {
+              photos = await Navigator.of(
+                context,
+                rootNavigator: true,
+              ).push<List<AttendancePhoto>>(
+                MaterialPageRoute(
+                  builder:
+                      (_) => PromoterPhotoUpload.attendance(
+                        owner: owner,
+                        punchId: punchId,
+                        punchPosition: position,
+                      ),
+                ),
+              );
+              if (!mounted) return false;
+              if (photos != null) return true;
+              final choice = await _confirmInterruptedPhotos();
+              if (choice == 'retry') continue;
+              return choice == 'start';
+            }
+            return false;
+          },
+          requestAccess:
+              () async =>
+                  mounted &&
+                  await ensureAttendanceLocationAccess(context) &&
+                  mounted,
+        );
       } finally {
-        await _loadPunchState();
+        await _loadPunchState(reconcile: false);
         if (mounted && _isPunchedIn) {
-          setState(() => _profile = _loadLocalProfile());
-          PunchInNotification(openCamera: true).dispatch(context);
+          setState(() {
+            _profile = _loadLocalProfile();
+          });
+          if (photos != null && photoPunchId == _punchedPresenceId) {
+            unawaited(_uploadPunchPhotos(photoOwner!, photoPunchId!, photos!));
+          }
         }
       }
     } on MissingKioskCoordinates catch (error) {
@@ -302,6 +544,144 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<String?> _confirmInterruptedPhotos() => showDialog<String>(
+    context: context,
+    builder:
+        (context) => AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          iconPadding: const EdgeInsets.only(top: 24, bottom: 8),
+          titlePadding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+          contentPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+          actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          icon: Container(
+            width: 52,
+            height: 52,
+            decoration: const BoxDecoration(
+              color: Color(0xFFFFEEEB),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.photo_camera_outlined,
+              color: loackerRed,
+              size: 26,
+            ),
+          ),
+          title: const Text(
+            'Start punch-in?',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+          ),
+          content: const Text(
+            'Photo capture was interrupted. Retry taking photos or start your shift without photos.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 14, height: 1.4),
+          ),
+          actions: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                FilledButton.icon(
+                  onPressed: () => Navigator.pop(context, 'retry'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(46),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  icon: const Icon(Icons.refresh, size: 18),
+                  label: const Text('Retry photos'),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(context, 'start'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 44),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        child: const Text('Punch in anyway'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextButton(
+                        onPressed: () => Navigator.pop(context, 'cancel'),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 44),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        child: const Text('Cancel'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+  );
+
+  Future<bool> _confirmTimeOnly(String message) async {
+    return await showDialog<bool>(
+          context: context,
+          builder:
+              (context) => AlertDialog(
+                title: const Text('Start punch-in?'),
+                content: Text(message),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('Start punch-in'),
+                  ),
+                ],
+              ),
+        ) ??
+        false;
+  }
+
+  Future<void> _uploadPunchPhotos(
+    String owner,
+    String punchId,
+    List<AttendancePhoto> photos,
+  ) async {
+    if (photos.isEmpty) return;
+    try {
+      for (final photo in photos) {
+        if (await _tokens.userId() != owner) return;
+        await uploadAttendancePhoto(_api, punchId, photo);
+      }
+      if (await _tokens.userId() == owner &&
+          await _tokens.punchedPresenceId() == punchId) {
+        await _tokens.markAttendancePhotoDone(punchId);
+        if (mounted && _punchedPresenceId == punchId) {
+          setState(() => _attendancePhotoDone = true);
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Timer started. Photo upload failed. Use Attendance Photo to try again.',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _punchOut() async {
     if (_punchBusy || !_isPunchedIn) return;
     setState(() => _punchBusy = true);
@@ -312,6 +692,7 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
           _punchedInAt = null;
           _punchedShiftEnd = null;
           _punchedPresenceId = null;
+          _attendancePhotoDone = false;
         });
       }
     } catch (error) {
@@ -388,7 +769,22 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
       return const SalesSummary(todayRevenue: 0, unitsSold: 0);
     }
     final queue = await _offlineQueue;
-    return queue.todaySummary(ownerId);
+    final summary = await queue.todaySummary(ownerId);
+    double? incentive;
+    if (_hasNetwork && !_isOfflineMode) {
+      try {
+        incentive = await _api.getCurrentIncentive().timeout(
+          const Duration(seconds: 5),
+        );
+      } catch (_) {
+        // Incentives require confirmed server sales.
+      }
+    }
+    return SalesSummary(
+      todayRevenue: summary.todayRevenue,
+      unitsSold: summary.unitsSold,
+      incentiveAmount: incentive,
+    );
   }
 
   Future<void> _syncQueuedSales() async {
@@ -405,6 +801,7 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
       if (ownerId == null) return;
       final authenticatedOwner = await _tokens.authenticatedUserId();
       if (authenticatedOwner != ownerId) return;
+      var stockChanged = false;
       for (final sale in await queue.pending(ownerId)) {
         if (!mounted ||
             !_hasNetwork ||
@@ -415,11 +812,13 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
           final serverTransactionId = await _api.recordSaleItems(
             items: _serverItems(sale.items),
             idempotencyKey: sale.idempotencyKey,
+            createdAt: sale.createdAt,
           );
           await queue.markSynced(
             sale.idempotencyKey,
             serverTransactionId: serverTransactionId,
           );
+          stockChanged = true;
         } on DioException catch (error) {
           if (error.type == DioExceptionType.cancel) break;
           await _recordSyncFailure(queue, sale.idempotencyKey, error);
@@ -427,6 +826,12 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
           if (status == null || status == 401 || status >= 500) break;
         } catch (error) {
           await queue.recordFailure(sale.idempotencyKey, error.toString());
+        }
+      }
+      if (stockChanged && mounted) {
+        final inventory = context.read<InventorySync?>();
+        if (inventory != null) {
+          unawaited(inventory.synchronize().catchError((Object _) {}));
         }
       }
       await _loadQueuedSales();
@@ -635,7 +1040,9 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     }
     final profile = _loadProfile().whenComplete(() => _profileRefresh = null);
     _profileRefresh = profile;
-    setState(() => _profile = profile);
+    setState(() {
+      _profile = profile;
+    });
     return profile;
   }
 
@@ -707,20 +1114,49 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<Uint8List> _loadDailySalesImage() async {
+    final owner = await _ownerId;
+    if (owner == null || await _tokens.userId() != owner) {
+      throw StateError('Sign in to share sales.');
+    }
+    final queue = await _offlineQueue;
+    return dailySalesImage(
+      await queue.todaySales(owner),
+      await queue.products(owner),
+    );
+  }
+
+  Future<String> _loadDailySalesText() async {
+    final owner = await _ownerId;
+    if (owner == null || await _tokens.userId() != owner) {
+      throw StateError('Sign in to share sales.');
+    }
+    final queue = await _offlineQueue;
+    return dailySalesLines(
+      await queue.todaySales(owner),
+      await queue.products(owner),
+    ).join('\n');
+  }
+
+  bool _isToday(DateTime value) {
+    final local = value.toLocal();
+    final now = DateTime.now();
+    return local.year == now.year &&
+        local.month == now.month &&
+        local.day == now.day;
+  }
+
   @override
   Widget build(BuildContext context) {
     return LoackerPage(
       title: 'Sales',
       actions: [
-        IconButton(
-          tooltip: 'Export sales',
-          onPressed: () => _exportLocalData(ExportDataType.sales),
-          icon: const Icon(Icons.file_download_outlined),
-        ),
-        IconButton(
-          tooltip: 'Refresh',
-          onPressed: _refreshAndSync,
-          icon: const KioskIcon('refresh', color: Colors.white),
+        ShareImageButton(
+          label: "Share today's sales",
+          color: Colors.white,
+          fileName: 'UDI-sales.png',
+          load: _loadDailySalesImage,
+          loadText: _loadDailySalesText,
         ),
         PopupMenuButton<String>(
           tooltip: 'More options',
@@ -759,9 +1195,22 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
                 profile: _profile,
                 refreshProfile: _reloadLocationProfile,
                 compact: compact,
+                actions: _attendanceCardActions(),
+                timers:
+                    _isPunchedIn
+                        ? KioskPresenceTimers(
+                          key: ValueKey((_punchedInAt, _punchedPresenceId)),
+                          queue: _offlineQueue,
+                          ownerId: _ownerId,
+                          presenceId: _punchedPresenceId,
+                          punchedAt: _punchedInAt!,
+                          punchEnd: _punchedShiftEnd!,
+                        )
+                        : const KioskTimerRow(),
               ),
           punchBuilder:
-              (height, compact) => _attendancePunchCard(tileHeight: height),
+              (height, compact) =>
+                  _attendancePunchCard(tileHeight: height, compact: compact),
           summary: FutureBuilder<SalesSummary>(
             future: _summary,
             builder: (context, snapshot) {
@@ -787,11 +1236,89 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
                         (_cartItemCount == 1 ? '' : 's'),
             onPressed: _showSaleSheet,
           ),
-          details: _homeSalesDetails(),
+          recentSales: _homeRecentSales(),
         ),
       ),
     );
   }
+
+  Widget _homeRecentSales() => Column(
+    key: const ValueKey('home-recent-sales'),
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Row(
+        children: [
+          const Expanded(
+            child: Text(
+              "Today's Sales",
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: loackerInk,
+              ),
+            ),
+          ),
+          ShareImageButton(
+            label: "Share today's sales",
+            text: 'Share',
+            color: loackerRed,
+            fileName: 'UDI-sales.png',
+            load: _loadDailySalesImage,
+            loadText: _loadDailySalesText,
+          ),
+        ],
+      ),
+      StreamBuilder<SalesOrdersSnapshot>(
+        stream: _homeRecentOrders,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return const LoackerCard(
+              child: Text('Could not load recent sales.'),
+            );
+          }
+          final orders = snapshot.data?.orders;
+          if (orders == null) {
+            return const ShimmerCardRows(
+              label: "Loading today's sales",
+              count: 2,
+            );
+          }
+          final todayOrders =
+              orders
+                  .where((sale) => _isToday(sale.createdAt))
+                  .toList(growable: false);
+          if (todayOrders.isEmpty) {
+            return const LoackerCard(child: Text('No sales recorded today.'));
+          }
+          final shownOrders = todayOrders.take(4).toList(growable: false);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              LoackerCard(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    for (var i = 0; i < shownOrders.length; i++) ...[
+                      if (i > 0) const Divider(height: 1),
+                      _RecentSaleRow(sale: shownOrders[i]),
+                    ],
+                  ],
+                ),
+              ),
+              if (todayOrders.length > 4)
+                Align(
+                  alignment: Alignment.center,
+                  child: TextButton(
+                    onPressed: () => context.go('/history'),
+                    child: const Text('Show More'),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    ],
+  );
 
   Future<void> _reportIssue() async {
     final owner = await _ownerId;
@@ -817,58 +1344,6 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
         const SnackBar(content: Text('Issue sent to your manager.')),
       );
   }
-
-  Widget _homeSalesDetails() => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      OutlinedButton.icon(
-        onPressed: _reportIssue,
-        icon: const Icon(Icons.report_problem_outlined),
-        label: const Text('Report an issue'),
-      ),
-      Row(
-        children: [
-          const Expanded(
-            child: Text(
-              'Recent orders',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-            ),
-          ),
-          TextButton(
-            onPressed: () => context.go('/history'),
-            child: const Text('See more'),
-          ),
-        ],
-      ),
-      const SizedBox(height: 4),
-      _recentSalesList(_recentSales),
-      const SizedBox(height: 16),
-      LoackerCard(
-        key: const ValueKey('home-exports'),
-        child: Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: [
-            OutlinedButton.icon(
-              onPressed: () => _exportLocalData(ExportDataType.sales),
-              icon: const Icon(Icons.point_of_sale_outlined, size: 20),
-              label: const Text('Export sales'),
-            ),
-            OutlinedButton.icon(
-              onPressed: () => _exportLocalData(ExportDataType.presence),
-              icon: const Icon(Icons.location_on_outlined, size: 20),
-              label: const Text('Export presence'),
-            ),
-            OutlinedButton.icon(
-              onPressed: () => _exportLocalData(ExportDataType.all),
-              icon: const Icon(Icons.archive_outlined, size: 20),
-              label: const Text('Export all'),
-            ),
-          ],
-        ),
-      ),
-    ],
-  );
 
   Future<void> _showSalesDetails(
     Stream<SalesOrdersSnapshot> orders,
@@ -1171,12 +1646,16 @@ class _LocationHeader extends StatefulWidget {
   const _LocationHeader({
     required this.profile,
     required this.refreshProfile,
+    required this.timers,
+    required this.actions,
     this.compact = false,
   });
   final Future<PromoterProfile> profile;
   final Future<PromoterProfile> Function({required bool afterSubmission})
   refreshProfile;
   final bool compact;
+  final Widget timers;
+  final Widget actions;
 
   @override
   State<_LocationHeader> createState() => _LocationHeaderState();
@@ -1263,132 +1742,186 @@ class _LocationHeaderState extends State<_LocationHeader> {
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<PromoterProfile>(
+  Widget build(BuildContext context) => Card(
+    margin: EdgeInsets.zero,
+    elevation: 1,
+    shadowColor: const Color(0x23192134),
+    surfaceTintColor: Colors.transparent,
+    color: Colors.white,
+    clipBehavior: Clip.antiAlias,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(16),
+      side: const BorderSide(color: Color(0xFFE4DEDC)),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DecoratedBox(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFFFFEFEF), Color(0xFFFFFBF9)],
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(height: 5, color: loackerRed),
+              Padding(
+                padding: EdgeInsets.all(widget.compact ? 12 : 16),
+                child: _buildIdentity(),
+              ),
+            ],
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: const BoxDecoration(
+            border: Border(top: BorderSide(color: Color(0xFFF0DEDC))),
+          ),
+          child: widget.actions,
+        ),
+        Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: 10,
+            vertical: widget.compact ? 8 : 11,
+          ),
+          decoration: const BoxDecoration(
+            color: Color(0xFFFFF5F4),
+            border: Border(top: BorderSide(color: Color(0xFFF0DEDC))),
+          ),
+          child: widget.timers,
+        ),
+      ],
+    ),
+  );
+
+  Widget _buildIdentity() => FutureBuilder<PromoterProfile>(
     future: widget.profile,
     builder: (context, snapshot) {
       if (snapshot.hasError) {
-        return const Card(
-          child: Padding(
-            padding: EdgeInsets.all(14),
-            child: LoackerLocationRow(
-              icon: Icons.location_on_outlined,
-              label: 'Working location',
-              value: 'Unavailable',
-            ),
-          ),
+        return const LoackerLocationRow(
+          icon: Icons.location_on_outlined,
+          label: 'Working location',
+          value: 'Unavailable',
         );
       }
       if (!snapshot.hasData) {
         return ShimmerLoading(
           label: 'Loading working location',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Row(
             children: [
-              Row(
-                children: [
-                  ShimmerBar(
-                    width: widget.compact ? 36 : 46,
-                    height: widget.compact ? 36 : 46,
-                    radius: 24,
-                  ),
-                  const SizedBox(width: 12),
-                  const Expanded(
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: ShimmerBar(width: 150, height: 24),
-                    ),
-                  ),
-                ],
+              ShimmerBar(
+                width: widget.compact ? 62 : 78,
+                height: widget.compact ? 80 : 100,
+                radius: 10,
               ),
-              const SizedBox(height: 10),
-              ShimmerBar(height: widget.compact ? 100 : 142, radius: 16),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ShimmerBar(width: 54, height: 11),
+                    SizedBox(height: 5),
+                    ShimmerBar(width: 150, height: 21),
+                    SizedBox(height: 8),
+                    ShimmerBar(width: 125, height: 14),
+                    SizedBox(height: 5),
+                    ShimmerBar(width: 100, height: 13),
+                  ],
+                ),
+              ),
             ],
           ),
         );
       }
       final profile = snapshot.data!;
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          LoackerGreeting(
-            name: profile.fullName,
-            kiosk: profile.locationName ?? 'Kiosk',
-            compact: widget.compact,
-          ),
-          Card(
-            elevation: 0,
-            color: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: const BorderSide(color: Color(0xFFE4DEDC)),
+      return LoackerGreeting(
+        name: profile.fullName,
+        profilePhotoUrl: profile.profilePhotoUrl,
+        compact: widget.compact,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip:
+                  _findingCoordinates
+                      ? 'Loading kiosk location...'
+                      : profile.hasAssignedKioskCoordinates
+                      ? 'View kiosk coordinates'
+                      : profile.coordinateRequestStatus == 'PENDING'
+                      ? 'Check coordinate approval'
+                      : 'Send kiosk coordinates for approval',
+              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+              padding: const EdgeInsets.all(6),
+              style: IconButton.styleFrom(
+                backgroundColor: Colors.white,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: _findingCoordinates ? null : _openKioskLocation,
+              icon:
+                  _findingCoordinates
+                      ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                      : const Icon(
+                        Icons.my_location,
+                        size: 20,
+                        color: loackerRed,
+                      ),
             ),
-            child: Padding(
-              padding: EdgeInsets.all(widget.compact ? 8 : 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  LoackerLocationRow(
-                    icon: Icons.location_on_outlined,
-                    label: 'Working Location',
-                    value: profile.locationName ?? 'No kiosk assigned',
-                    trailing: IconButton(
-                      tooltip:
-                          _findingCoordinates
-                              ? 'Loading kiosk location...'
-                              : profile.hasAssignedKioskCoordinates
-                              ? 'View kiosk coordinates'
-                              : profile.coordinateRequestStatus == 'PENDING'
-                              ? 'Check coordinate approval'
-                              : 'Send kiosk coordinates for approval',
-                      constraints: const BoxConstraints.tightFor(
-                        width: 36,
-                        height: 36,
-                      ),
-                      padding: const EdgeInsets.all(6),
-                      style: IconButton.styleFrom(
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      onPressed:
-                          _findingCoordinates ? null : _openKioskLocation,
-                      icon:
-                          _findingCoordinates
-                              ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                              : const Icon(
-                                Icons.my_location,
-                                size: 20,
-                                color: loackerRed,
-                              ),
+          ],
+        ),
+        details: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            LoackerLocationRow(
+              icon: Icons.location_on_outlined,
+              label: 'Working Location',
+              value:
+                  profile.locationCity?.trim().isNotEmpty == true
+                      ? profile.locationCity!.trim()
+                      : profile.locationName ?? 'No kiosk assigned',
+            ),
+            SizedBox(height: widget.compact ? 5 : 7),
+            Row(
+              children: [
+                SizedBox(
+                  width: 16,
+                  child: Icon(
+                    Icons.calendar_today_outlined,
+                    size: 16,
+                    color: loackerRed,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    _shiftLabel(profile),
+                    semanticsLabel: 'Shift: ${_shiftLabel(profile)}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                  SizedBox(height: widget.compact ? 6 : 13),
-                  LoackerLocationRow(
-                    icon: Icons.calendar_today_outlined,
-                    label: 'Shift',
-                    value: _shiftLabel(profile),
+                ),
+                if (profile.hasAssignedKioskCoordinates &&
+                    profile.coordinateRequestStatus == 'APPROVED')
+                  const Tooltip(
+                    message: 'Kiosk coordinates approved by admin',
+                    child: Icon(
+                      Icons.verified,
+                      size: 15,
+                      color: Color(0xFF37852C),
+                    ),
                   ),
-                  SizedBox(height: widget.compact ? 6 : 12),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      if (profile.hasAssignedKioskCoordinates &&
-                          profile.coordinateRequestStatus == 'APPROVED')
-                        const CoordinateApprovalBadge(),
-                      _yourLocation(profile),
-                    ],
-                  ),
-                ],
-              ),
+              ],
             ),
-          ),
-        ],
+          ],
+        ),
       );
     },
   );
@@ -1410,82 +1943,113 @@ class _LocationHeaderState extends State<_LocationHeader> {
     }
     return '$start \u2013 $end';
   }
+}
 
-  Widget _yourLocation(PromoterProfile profile) {
-    if (!profile.hasAssignedKioskCoordinates &&
-        (profile.coordinateRequestStatus == 'PENDING' ||
-            profile.coordinateRequestStatus == 'REJECTED')) {
-      return LoackerLocationStatus(
-        compact: widget.compact,
-        label:
-            profile.coordinateRequestStatus == 'PENDING'
-                ? 'Kiosk coordinates awaiting approval'
-                : 'Coordinates rejected. Tap the location icon to retry.',
-      );
-    }
-    if (!profile.trackingAuthorized || !profile.hasLocationAndShift) {
-      return LoackerLocationStatus(
-        compact: widget.compact,
-        label: 'Time outside this shift is recorded as OT',
-      );
-    }
-    if (_currentPosition == null) {
-      return _locationLoading();
-    }
-    return FutureBuilder<Position?>(
-      future: _currentPosition,
-      builder: (context, snapshot) {
-        final position = snapshot.data;
-        if (snapshot.hasError) {
-          return LoackerLocationStatus(
-            compact: widget.compact,
-            label: 'Current location unavailable',
-          );
-        }
-        if (snapshot.connectionState != ConnectionState.done) {
-          return _locationLoading();
-        }
-        if (position == null) {
-          return LoackerLocationStatus(
-            compact: widget.compact,
-            label: 'Enable precise GPS access',
-          );
-        }
-        final latitude = profile.latitude;
-        final longitude = profile.longitude;
-        final coordinates =
-            '${position.latitude.toStringAsFixed(5)}, '
-            '${position.longitude.toStringAsFixed(5)}';
-        if (latitude == null || longitude == null) {
-          return LoackerLocationStatus(
-            compact: widget.compact,
-            label: coordinates,
-          );
-        }
-        final inRange =
-            Geolocator.distanceBetween(
-              latitude,
-              longitude,
-              position.latitude,
-              position.longitude,
-            ) <=
-            profile.geofenceRadiusMeters;
-        return Tooltip(
-          message: coordinates,
-          child: LoackerLocationStatus(
-            compact: widget.compact,
-            label: inRange ? 'You are in range' : 'You are out of range',
-            inRange: inRange,
+class _RecentSaleRow extends StatelessWidget {
+  const _RecentSaleRow({required this.sale});
+
+  final SaleHistory sale;
+
+  @override
+  Widget build(BuildContext context) {
+    final title =
+        sale.items.isEmpty
+            ? 'Sale'
+            : sale.items.length == 1
+            ? sale.items.first.productName
+            : '${sale.items.first.productName} +${sale.items.length - 1} more';
+    final quantity = sale.items.fold<int>(
+      0,
+      (total, item) => total + item.quantity,
+    );
+    final amount = NumberFormat.currency(
+      locale: 'en_IN',
+      symbol: '₹',
+      decimalDigits: 2,
+    ).format(sale.totalAmount);
+    final status = switch (sale.status) {
+      'SYNCED' || 'CONFIRMED' => 'Synced',
+      'PENDING' => 'Pending sync',
+      _ => sale.status.replaceAll('_', ' '),
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFEEEB),
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: const Icon(
+              Icons.receipt_long_outlined,
+              size: 20,
+              color: loackerRed,
+            ),
           ),
-        );
-      },
+          const SizedBox(width: 10),
+          Expanded(
+            flex: 3,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '${DateFormat('dd MMM, hh:mm a').format(sale.createdAt.toLocal())} · $quantity ${quantity == 1 ? 'unit' : 'units'}',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: Color(0xFF737686),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            flex: 2,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  amount,
+                  textAlign: TextAlign.end,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  status,
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color:
+                        status == 'Synced'
+                            ? const Color(0xFF276720)
+                            : const Color(0xFF916000),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
-
-  Widget _locationLoading() => ShimmerLoading(
-    label: 'Checking current location',
-    child: ShimmerBar(width: 124, height: widget.compact ? 22 : 26, radius: 16),
-  );
 }
 
 class _SummarySection extends StatelessWidget {
@@ -1502,38 +2066,60 @@ class _SummarySection extends StatelessWidget {
       builder: (context, bounds) {
         final compact = bounds.maxHeight < 76;
         return Card(
-          color: const Color(0xFFFFE7E0),
+          margin: EdgeInsets.zero,
+          elevation: 0,
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: const BorderSide(color: Color(0xFFE4DEDC)),
+          ),
           child: Padding(
             padding: EdgeInsets.symmetric(
               horizontal: 14,
-              vertical: compact ? 8 : 12,
+              vertical:
+                  bounds.maxHeight < 54
+                      ? 1
+                      : compact
+                      ? 4
+                      : 8,
             ),
             child: Row(
               children: [
                 Container(
-                  width: 44,
-                  height: 44,
-                  child: const KioskIcon('cart', size: 34, color: loackerRed),
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFEEEB),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  alignment: Alignment.center,
+                  child: const KioskIcon('cart', size: 26, color: loackerRed),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        "Today's Sales",
+                        "Current Incentives",
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                          color: Color(0xFF6E7181),
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        money.format(summary.todayRevenue),
-                        maxLines: 2,
+                        summary.incentiveAmount == null
+                            ? '0'
+                            : money.format(summary.incentiveAmount),
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: compact ? 22 : 25,
+                          fontSize: compact ? 20 : 25,
                           fontWeight: FontWeight.w800,
                           height: 1.1,
                         ),
@@ -1542,6 +2128,7 @@ class _SummarySection extends StatelessWidget {
                   ),
                 ),
                 Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Text(
@@ -1551,7 +2138,7 @@ class _SummarySection extends StatelessWidget {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const Text('Units', style: TextStyle(fontSize: 12)),
+                    const Text('Sales today', style: TextStyle(fontSize: 12)),
                   ],
                 ),
               ],

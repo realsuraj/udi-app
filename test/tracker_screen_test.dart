@@ -18,6 +18,12 @@ class _Tokens extends TokenStore {
 
   @override
   Future<String> role() async => currentRole;
+
+  @override
+  Future<String?> lastLoginName() async => 'Test User';
+
+  @override
+  Future<String?> userId() async => null;
 }
 
 class _Api extends ApiClient {
@@ -28,6 +34,10 @@ class _Api extends ApiClient {
     final travel = tracker == 'travel';
     final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
     return {
+      'zoneStates': {
+        'WEST01': ['MH', 'GJ'],
+        'NORTH04': ['DL'],
+      },
       'people': [
         {'id': 'asm-1', 'name': 'Test ASM'},
       ],
@@ -103,19 +113,71 @@ void main() {
     }
     await loader.load();
   });
+  testWidgets('Small phone can scroll Home and start a trip', (tester) async {
+    await _open(tester, 'ASM');
+    tester.view.physicalSize = const Size(320, 568);
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, -250));
+    await tester.pumpAndSettle();
+    expect(find.text('Mumbai'), findsOneWidget);
+    expect(find.text('Recent visits'), findsOneWidget);
+    await tester.drag(find.byType(ListView), const Offset(0, 250));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Plan a trip'));
+    await tester.pumpAndSettle();
+    expect(find.text('Save trip'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'ASM sees a phone-friendly travel agenda and can switch to visibility',
     (tester) async {
       await _open(tester, 'ASM');
-      expect(find.text('Travel plan'), findsOneWidget);
+      expect(find.text('Next 7 days'), findsOneWidget);
       expect(find.text('Mumbai'), findsOneWidget);
       expect(find.text('Plan a trip'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.tap(find.text('Visibility'));
-      await tester.pumpAndSettle();
-      expect(find.text('Store visibility'), findsOneWidget);
-      expect(find.text('Central Store'), findsOneWidget);
       expect(find.text('Add display'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.text('Visit'));
+      await tester.pumpAndSettle();
+      expect(find.text('Travel Plan'), findsOneWidget);
+      expect(find.text('Mumbai'), findsOneWidget);
+      expect(find.byTooltip('Plan a trip'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      Future<void> filter(bool reset) async {
+        await tester.tap(
+          find.byTooltip(reset ? 'Filters applied' : 'Filters and search'),
+        );
+        await tester.pumpAndSettle();
+        if (reset) {
+          await tester.ensureVisible(find.text('Reset filters'));
+          await tester.tap(find.text('Reset filters'));
+        } else {
+          await tester.enterText(find.byType(TextField).first, 'Missing city');
+        }
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Apply filters'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Apply filters'));
+      }
+
+      await filter(false);
+      await tester.pumpAndSettle();
+      expect(find.text('No trips found'), findsOneWidget);
+      await filter(true);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Store'));
+      await tester.pumpAndSettle();
+      expect(find.text('Store Visibility'), findsOneWidget);
+      expect(find.text('Central Store'), findsOneWidget);
+      expect(find.byTooltip('Add visibility'), findsOneWidget);
+      await filter(false);
+      await tester.pumpAndSettle();
+      expect(find.text('No store visibility found'), findsOneWidget);
+      expect(find.text('Central Store'), findsNothing);
+      await filter(true);
+      await tester.pumpAndSettle();
+      expect(find.text('Central Store'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -124,7 +186,9 @@ void main() {
     tester,
   ) async {
     await _open(tester, 'BRAND_MANAGER');
-    expect(find.text('Brand Manager'), findsOneWidget);
+    expect(find.text('View visits'), findsOneWidget);
+    await tester.tap(find.text('Store'));
+    await tester.pumpAndSettle();
     expect(find.text('Central Store'), findsOneWidget);
     expect(find.text('Test ASM'), findsOneWidget);
     expect(find.text('Travel'), findsNothing);
@@ -134,13 +198,71 @@ void main() {
       expect(states.any((state) => state['name'] == 'Maharashtra'), isTrue);
       expect(await IndiaLocations.cities('MH'), contains('Mumbai'));
     });
-    await tester.tap(find.text('Add display'));
+    await tester.tap(find.byTooltip('Add visibility'));
     await tester.pumpAndSettle();
-    expect(find.text('Display details'), findsOneWidget);
+    expect(find.text('Add display'), findsOneWidget);
     expect(find.text('Save display'), findsOneWidget);
     expect(find.text('Outlet name'), findsOneWidget);
-    expect(find.text('State / UT'), findsOneWidget);
+    expect(find.text('State / UT'), findsNothing);
+    expect(find.text('Zone'), findsOneWidget);
     expect(find.text('City'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('zone and city searches accept suggestions and typed cities', (
+    tester,
+  ) async {
+    await tester.runAsync(IndiaLocations.allCities);
+    final form = GlobalKey<FormState>();
+    var city = '';
+    var zone = '';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Form(
+            key: form,
+            child: IndiaLocationFields(
+              value: '',
+              existing: const {
+                'WEST01': ['Mumbai, Maharashtra'],
+              },
+              onChanged: (value) => city = value,
+              zone: '',
+              onZoneChanged: (value) => zone = value,
+              zoneStates: const {
+                'WEST01': ['MH', 'GJ'],
+                'NORTH04': ['DL'],
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.first, 'west01');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('WEST01'));
+    await tester.pumpAndSettle();
+    expect(zone, 'WEST01');
+    await tester.enterText(fields.last, 'Mumb');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mumbai'));
+    await tester.pumpAndSettle();
+    expect(city, 'Mumbai, Maharashtra');
+    await tester.enterText(fields.last, 'New Township');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Maharashtra'));
+    await tester.pumpAndSettle();
+    expect(city, 'New Township, Maharashtra');
+    expect(form.currentState!.validate(), isTrue);
+    await tester.enterText(fields.first, 'north04');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('NORTH04'));
+    await tester.pumpAndSettle();
+    expect(zone, 'NORTH04');
+    expect(city, isEmpty);
+    await tester.enterText(fields.last, 'Mumb');
+    await tester.pumpAndSettle();
+    expect(find.text('Mumbai'), findsNothing);
   });
 }

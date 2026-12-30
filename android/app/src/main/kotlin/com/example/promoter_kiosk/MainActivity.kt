@@ -13,6 +13,26 @@ import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 
 class MainActivity : FlutterFragmentActivity() {
+    companion object {
+        const val ACTION_PUNCH_OUT = "com.example.promoter_kiosk.ACTION_PUNCH_OUT"
+    }
+
+    private var notificationChannel: MethodChannel? = null
+    private var pendingPunchOut = false
+
+    private fun handlePunchOutIntent(intent: Intent?) {
+        if (intent?.action != ACTION_PUNCH_OUT) return
+        intent.action = null
+        pendingPunchOut = true
+        notificationChannel?.invokeMethod("punchOutRequested", null)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePunchOutIntent(intent)
+    }
+
     private var notificationPermissionResult: MethodChannel.Result? = null
 
     private val notificationPermissionLauncher =
@@ -55,24 +75,34 @@ class MainActivity : FlutterFragmentActivity() {
                     result.error("ATTENDANCE_SERVICE", error.message, null)
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "promoter_kiosk/notifications")
-            .setMethodCallHandler { call, result ->
-                if (call.method != "requestAttendanceNotificationPermission") {
-                    result.notImplemented()
-                } else if (
-                    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                    ContextCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.POST_NOTIFICATIONS
-                    ) == PackageManager.PERMISSION_GRANTED
-                ) {
-                    result.success(true)
-                } else if (notificationPermissionResult != null) {
-                    result.error("REQUEST_IN_PROGRESS", "Notification permission request is already open.", null)
-                } else {
-                    notificationPermissionResult = result
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        notificationChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "promoter_kiosk/notifications").also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "consumePendingPunchOut" -> {
+                        val pending = pendingPunchOut
+                        pendingPunchOut = false
+                        result.success(pending)
+                    }
+                    "requestAttendanceNotificationPermission" -> {
+                        if (
+                            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                            ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                        ) {
+                            result.success(true)
+                        } else if (notificationPermissionResult != null) {
+                            result.error("REQUEST_IN_PROGRESS", "Notification permission request is already open.", null)
+                        } else {
+                            notificationPermissionResult = result
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                    else -> result.notImplemented()
                 }
             }
+        }
+        handlePunchOutIntent(intent)
     }
 }

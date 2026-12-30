@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,8 +37,15 @@ class _InventoryApi extends ApiClient {
       InventorySnapshot.fromJson({
         'locationId': 'powai',
         'locationName': 'Powai Freshpik Mumbai',
-        'mondayOnly': !canUpdate,
-        'canUpdate': canUpdate,
+        'schedule': {
+          'frequency': canUpdate ? 'DAILY' : 'WEEKLY',
+          'weekday':
+              DateTime.now()
+                  .toUtc()
+                  .add(const Duration(hours: 29, minutes: 30))
+                  .weekday,
+          'monthDay': 1,
+        },
         'products': [
           {
             'id': 'pack',
@@ -151,6 +159,7 @@ Future<_InventoryApi> _openInventory(
   WidgetTester tester,
   bool enabled, {
   String? productId,
+  bool backOffice = false,
 }) async {
   final tokens = _Tokens();
   final api = _InventoryApi(tokens, canUpdate: enabled);
@@ -175,7 +184,9 @@ Future<_InventoryApi> _openInventory(
           value: SalesOrders(queue: queue, api: api, tokens: tokens),
         ),
       ],
-      child: MaterialApp(home: InventoryScreen(productId: productId)),
+      child: MaterialApp(
+        home: InventoryScreen(productId: productId, backOffice: backOffice),
+      ),
     ),
   );
   await tester.pumpAndSettle();
@@ -236,14 +247,24 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Assorted pack'),
+        60,
+        scrollable: find.descendant(
+          of: find.byType(ListView),
+          matching: find.byWidgetPredicate(
+            (widget) => widget is Scrollable && widget.axisDirection == AxisDirection.down,
+          ),
+        ),
+      );
       expect(
         tester.getTopLeft(find.text('Cocoa & Milk')).dy,
         lessThan(tester.getTopLeft(find.text('Assorted pack')).dy),
       );
-      await tester.tap(find.text('Products'));
+      router.go('/inventory/products');
       await tester.pumpAndSettle();
       expect(find.text('Kiosk stock: 8 minis'), findsOneWidget);
-      expect(find.textContaining('20 loose minis'), findsOneWidget);
+      expect(find.textContaining('20 pcs'), findsOneWidget);
       expect(
         tester.getTopLeft(find.text('Cocoa & Milk')).dy,
         lessThan(tester.getTopLeft(find.text('Assorted pack')).dy),
@@ -251,7 +272,7 @@ void main() {
       await tester.tap(find.text('Cocoa & Milk'));
       await tester.pumpAndSettle();
       expect(find.text('Cremkakao'), findsNothing);
-      expect(find.text('Kiosk minis: 8'), findsOneWidget);
+      expect(find.text('Pcs: 8'), findsOneWidget);
       await tester.tap(find.widgetWithText(OutlinedButton, 'Edit'));
       await tester.pumpAndSettle();
       await tester.enterText(
@@ -262,10 +283,10 @@ void main() {
       await tester.tap(find.text('Save count'));
       await tester.pumpAndSettle();
       expect(api.saves, 1);
-      expect(find.text('Loose units: 14'), findsOneWidget);
-      await tester.tap(find.byTooltip('Back to products'));
+      expect(find.text('874 pcs'), findsOneWidget);
+      router.pop();
       await tester.pumpAndSettle();
-      expect(find.textContaining('14 loose minis'), findsOneWidget);
+      expect(find.textContaining('14 pcs'), findsOneWidget);
     },
   );
 
@@ -275,10 +296,12 @@ void main() {
     await _openInventory(tester, true, productId: 'mini');
     expect(find.text('Cocoa & Milk'), findsOneWidget);
     expect(find.text('Cremkakao'), findsNothing);
-    expect(find.text('Kiosk minis: 8'), findsOneWidget);
-    expect(find.text('Sealed boxes: 2'), findsOneWidget);
-    expect(find.text('Loose units: 20'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TextButton, 'Edit'));
+    expect(find.text('Pcs: 8'), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is Semantics && w.properties.label == 'Cartons: 2'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
+    expect(find.text('880 pcs'), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is Semantics && w.properties.label == 'Pcs: 20'), findsOneWidget);
+    await tester.tap(find.byTooltip('Edit kiosk stock'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey(InventoryBalance.kiosk)), findsOneWidget);
     expect(find.byType(TextField), findsOneWidget);
@@ -286,63 +309,124 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(OutlinedButton, 'Edit'));
     await tester.pumpAndSettle();
-    expect(find.text('Sealed boxes'), findsOneWidget);
-    expect(find.text('Loose units'), findsOneWidget);
+    expect(find.text('Entry inventory'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Image && widget.semanticLabel == 'Cardboard carton',
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Leave a field blank to keep its current count.'),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Cartons'),
+      ),
+      findsOneWidget,
+    );
+    final looseField = find.byKey(const ValueKey(InventoryBalance.loose));
+    expect(
+      find.descendant(of: looseField, matching: find.text('Pcs')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: looseField,
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Image && widget.semanticLabel == 'Open carton',
+        ),
+      ),
+      findsOneWidget,
+    );
     expect(find.text('Kiosk minis'), findsNothing);
   });
 
-  testWidgets('a loose count starts blank and saves independently of boxes', (
-    tester,
-  ) async {
-    final api = await _openInventory(tester, true);
-    await tester.tap(find.text('Back office'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Edit').first);
-    await tester.pumpAndSettle();
-    final field = find.byKey(const ValueKey(InventoryBalance.loose));
-    expect(field, findsOneWidget);
-    final input = find.descendant(
-      of: field,
-      matching: find.byType(EditableText),
-    );
-    expect(tester.widget<EditableText>(input).controller.text, isEmpty);
-    expect(
-      tester
-          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save count'))
-          .onPressed,
-      isNull,
-    );
-    await tester.enterText(field, '12.5');
-    await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save count'))
-          .onPressed,
-      isNull,
-    );
-    await tester.enterText(field, '0');
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Save count of 0'));
-    await tester.pumpAndSettle();
-    expect(api.saves, 1);
-    expect(find.text('Loose units: 0'), findsOneWidget);
-    expect(find.text('Sealed boxes: 2'), findsOneWidget);
-  });
+  testWidgets(
+    'editing a piece count loads its value and saves independently of cartons',
+    (tester) async {
+      final api = await _openInventory(tester, true, backOffice: true);
+      await tester.tap(find.text('Edit').first);
+      await tester.pumpAndSettle();
+      final field = find.byKey(const ValueKey(InventoryBalance.loose));
+      expect(field, findsOneWidget);
+      final input = find.descendant(
+        of: field,
+        matching: find.byType(EditableText),
+      );
+      expect(tester.widget<EditableText>(input).controller.text, '20');
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Save count'),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.enterText(field, '12.5');
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Save count'),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.enterText(field, '0');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save count of 0'));
+      await tester.pumpAndSettle();
+      expect(api.saves, 1);
+      expect(find.text('860 pcs'), findsOneWidget);
+      expect(find.byWidgetPredicate((w) => w is Semantics && w.properties.label == 'Pcs: 0'), findsOneWidget);
+      expect(find.text('2'), findsOneWidget);
+    },
+  );
 
-  testWidgets('restricted days show the balance and disable entry', (
-    tester,
-  ) async {
+  testWidgets('scheduled inventory locks both stock screens', (tester) async {
+    final kioskBanner = await tester.runAsync(
+      () => rootBundle.load('assets/illustrations/inventory_kiosk_v2.png'),
+    );
+    expect(kioskBanner?.lengthInBytes, greaterThan(0));
     await _openInventory(tester, false);
-    expect(find.text('Kiosk minis: 8'), findsOneWidget);
     expect(
-      find.text('Promoter counts can be saved on Mondays (IST).'),
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Image &&
+            widget.semanticLabel == 'Kiosk display with bins of wrapped snacks',
+      ),
       findsOneWidget,
     );
-    final kioskButton = find.widgetWithText(TextButton, 'Edit').first;
-    expect(tester.widget<TextButton>(kioskButton).onPressed, isNull);
-    await tester.tap(find.text('Back office'));
-    await tester.pumpAndSettle();
+    expect(find.text('Pcs: 8'), findsOneWidget);
+    expect(
+      find.text('Promoter counts can be saved on Mondays (IST).'),
+      findsNothing,
+    );
+    final kioskButton = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == 'Edit kiosk stock',
+    ).first;
+    expect(tester.widget<IconButton>(kioskButton).onPressed, isNull);
+    expect(find.byIcon(Icons.lock_rounded), findsWidgets);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _openInventory(tester, false, backOffice: true);
+    expect(find.text('Pcs: 8'), findsNothing);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Image &&
+            widget.semanticLabel == 'Stockroom shelves with cartons',
+      ),
+      findsOneWidget,
+    );
     final button = find.widgetWithText(OutlinedButton, 'Edit').first;
     expect(tester.widget<OutlinedButton>(button).onPressed, isNull);
+    expect(find.byIcon(Icons.lock_rounded), findsWidgets);
   });
 }

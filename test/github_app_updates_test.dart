@@ -20,7 +20,7 @@ void main() {
         'state': 'uploaded',
         'digest': 'sha256:${'a' * 64}',
         'browser_download_url':
-            'https://github.com/realsuraj/promoter_app/'
+            'https://github.com/realsuraj/udi-app/'
             'releases/download/${tag.replaceAll('+', '%2B')}/Promoter-Presence.apk',
       },
     ],
@@ -175,7 +175,7 @@ void main() {
       'digest': await _digest(patch),
       'size': patch.length,
       'browser_download_url':
-          'https://github.com/realsuraj/promoter_app/releases/download/v0.10.0%2B10/$name',
+          'https://github.com/realsuraj/udi-app/releases/download/v0.10.0%2B10/$name',
     });
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

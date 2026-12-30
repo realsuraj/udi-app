@@ -976,7 +976,13 @@ class OfflineSalesQueue {
     return rows.map(QueuedSale.fromRow).toList(growable: false);
   }
 
-  Future<SalesSummary> todaySummary(String ownerId) async {
+  Future<SalesSummary> todaySummary(String ownerId) async =>
+      (await todaySales(ownerId)).summary;
+
+  Future<
+    ({DateTime date, SalesSummary summary, List<Map<String, dynamic>> items})
+  >
+  todaySales(String ownerId) async {
     final now = DateTime.now();
     final start = DateTime(now.year, now.month, now.day).toUtc();
     final end = DateTime(now.year, now.month, now.day + 1).toUtc();
@@ -994,6 +1000,7 @@ class OfflineSalesQueue {
     );
     var revenue = 0.0;
     var units = 0;
+    final sold = <Map<String, dynamic>>[];
     for (final row in rows) {
       final createdAt = DateTime.parse(row['created_at']! as String).toLocal();
       if (createdAt.year != now.year ||
@@ -1004,13 +1011,18 @@ class OfflineSalesQueue {
       final items = jsonDecode(row['items_json']! as String) as List<dynamic>;
       for (final rawItem in items) {
         final item = rawItem as Map<String, dynamic>;
+        sold.add(item);
         final quantity = (item['quantity'] as num?)?.toInt() ?? 0;
         final price = (item['unitPrice'] as num?)?.toDouble() ?? 0;
         units += quantity;
         revenue += quantity * price;
       }
     }
-    return SalesSummary(todayRevenue: revenue, unitsSold: units);
+    return (
+      date: now,
+      summary: SalesSummary(todayRevenue: revenue, unitsSold: units),
+      items: sold,
+    );
   }
 
   Future<void> saveServerSales(

@@ -9,6 +9,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:promoter_kiosk/core/security/token_store.dart';
+import 'package:promoter_kiosk/core/widgets/loacker_brand.dart';
 import 'package:promoter_kiosk/features/authentication/domain/repositories/auth_repository.dart';
 import 'package:promoter_kiosk/features/authentication/presentation/bloc/auth_cubit.dart';
 import 'package:promoter_kiosk/features/authentication/presentation/login_screen.dart';
@@ -164,13 +165,30 @@ void main() {
     tester,
   ) async {
     final repository = await _openLogin(tester, const Size(390, 844));
+    final kioskLogo = find.byWidgetPredicate(
+      (widget) =>
+          widget is Image &&
+          widget.image ==
+              const AssetImage('assets/branding/udi_kiosk_logo.png'),
+    );
+    expect(kioskLogo, findsOneWidget);
     await tester.tap(find.byType(DropdownButtonFormField<String>));
     await tester.pumpAndSettle();
     expect(find.text('ASM'), findsNothing);
     expect(find.text('Brand Manager'), findsNothing);
-    await tester.tap(find.text('Employee').last);
+    await tester.tap(find.text('TNV Tracker').last);
     await tester.pumpAndSettle();
-    expect(find.text('Employee Login'), findsOneWidget);
+    expect(find.text('TNV Tracker Login'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Image &&
+            widget.image ==
+                const AssetImage(TnvTrackerLogo.asset),
+      ),
+      findsOneWidget,
+    );
+    expect(kioskLogo, findsNothing);
     expect(find.text('Offline Access'), findsNothing);
     await tester.enterText(find.byType(TextField).first, 'store-user');
     await tester.enterText(find.byType(TextField).last, 'secret-password');
