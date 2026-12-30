@@ -9,6 +9,7 @@ class ShareImageButton extends StatefulWidget {
     required this.label,
     required this.fileName,
     required this.load,
+    this.loadText,
     this.color,
     this.text,
   });
@@ -18,6 +19,7 @@ class ShareImageButton extends StatefulWidget {
   final String fileName;
   final String? text;
   final Future<Uint8List> Function() load;
+  final Future<String> Function()? loadText;
 
   @override
   State<ShareImageButton> createState() => _ShareImageButtonState();
@@ -29,9 +31,21 @@ class _ShareImageButtonState extends State<ShareImageButton> {
   Future<void> _share() async {
     setState(() => _busy = true);
     try {
+      final box = context.findRenderObject()! as RenderBox;
+      final origin = box.localToGlobal(Offset.zero) & box.size;
+      if (widget.loadText != null) {
+        final caption = await widget.loadText!();
+        if (!mounted) return;
+        await SharePlus.instance.share(
+          ShareParams(
+            text: caption,
+            sharePositionOrigin: origin,
+          ),
+        );
+        return;
+      }
       final bytes = await widget.load();
       if (!mounted) return;
-      final box = context.findRenderObject()! as RenderBox;
       final name = widget.fileName;
       await SharePlus.instance.share(
         ShareParams(
@@ -42,7 +56,7 @@ class _ShareImageButtonState extends State<ShareImageButton> {
             ),
           ],
           fileNameOverrides: [name],
-          sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size,
+          sharePositionOrigin: origin,
         ),
       );
     } catch (_) {

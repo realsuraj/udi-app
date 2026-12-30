@@ -1,7 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'promoter_photo_gallery.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:geolocator/geolocator.dart';
@@ -71,7 +70,7 @@ Future<String> uploadAttendancePhoto(
     'uploadId': shot.id,
     'punchId': punchId,
     'kind': 'PUNCH_IN',
-    'note': shot.selfie ? 'Presenty photo' : 'Kiosk photo',
+    'note': shot.selfie ? 'Selfie' : 'Kiosk photo',
     'source': 'CAMERA',
     'capturedAt': shot.time.toUtc().toIso8601String(),
     'latitude': shot.gps.latitude,
@@ -124,14 +123,18 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
   bool get _punch => widget.punchId != null;
   bool get _workPhoto => !widget.profile && !_punch && !widget.issue;
   bool _selfieSkipped = false;
+  bool _promptOpen = false;
   int? _retakingIndex;
+  bool? _pendingSelfie;
   CameraDevice? _selectedCamera;
-  bool get _needsSelfie =>
-      !_selfieSkipped && !_shots.any((shot) => shot.selfie);
+  bool get _hasSelfie => _shots.any((shot) => shot.selfie);
+  bool get _hasKiosk => _shots.any((shot) => !shot.selfie);
+  bool get _needsSelfie => !_selfieSkipped && !_hasSelfie;
   bool get _takingSelfie =>
-      _retakingIndex != null ? _shots[_retakingIndex!].selfie : _needsSelfie;
+      _pendingSelfie ??
+      (_retakingIndex != null ? _shots[_retakingIndex!].selfie : _needsSelfie);
   bool get _readyToConfirm =>
-      _shots.length >= (_selfieSkipped ? 1 : 2) && _retakingIndex == null;
+      _hasKiosk && (_hasSelfie || _selfieSkipped) && _retakingIndex == null;
   CameraDevice get _defaultCamera =>
       (_punch && _takingSelfie) || widget.profile
           ? CameraDevice.front
@@ -149,112 +152,109 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
       _prepareImage(recovered.file, recovered.source, recovered: true);
     } else if (_punch) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_busy) _promptAndPick(cancelPopsWhenEmpty: true);
+        if (mounted && !_busy) _promptAndPick();
       });
     }
   }
 
-  Future<void> _promptAndPick({bool cancelPopsWhenEmpty = false}) async {
-    if (!mounted || _busy) return;
+  Future<void> _promptAndPick({bool? targetSelfie}) async {
+    if (!mounted || _busy || _promptOpen) return;
+    if (targetSelfie != null) _pendingSelfie = targetSelfie;
+    _promptOpen = true;
     final selfie = _takingSelfie;
-    final action = await showDialog<String>(
-      context: context,
-      barrierDismissible: true,
-      builder:
-          (dialogContext) => AlertDialog(
-            titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
-            contentPadding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-            actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            title: Text(
-              selfie ? 'Presenty photo' : 'Kiosk photo',
-              textAlign: TextAlign.center,
-            ),
-            content: SizedBox(
-              width: 280,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
-                    child: SizedBox(
-                      width: double.infinity,
-                      height: 260,
-                      child: Image.asset(
-                        selfie
-                            ? 'assets/illustrations/attendance_selfie_sample.jpg'
-                            : 'assets/illustrations/attendance_kiosk_sample.jpg',
-                        fit: BoxFit.cover,
-                        alignment:
-                            selfie ? Alignment.topCenter : Alignment.center,
-                        semanticLabel:
-                            selfie
-                                ? 'Example selfie standing behind the kiosk'
-                                : 'Example kiosk photo',
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    height: 40,
-                    child: Center(
-                      child: Text(
-                        selfie
-                            ? 'Please click selfie standing behind the kiosk.'
-                            : 'Please click kiosk photo.',
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        style: Theme.of(dialogContext).textTheme.bodyMedium,
-                      ),
-                    ),
-                  ),
-                ],
+    String? action;
+    try {
+      action = await showDialog<String>(
+        context: context,
+        barrierDismissible: true,
+        builder:
+            (dialogContext) => AlertDialog(
+              titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+              contentPadding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+              actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              title: Text(
+                selfie ? 'Selfie' : 'Kiosk photo',
+                textAlign: TextAlign.center,
               ),
-            ),
-            actions: [
-              Row(
-                children: [
-                  if (selfie && _retakingIndex == null)
-                    TextButton(
-                      onPressed: () => Navigator.of(dialogContext).pop('skip'),
-                      child: const Text('Skip'),
-                    )
-                  else
+              content: SizedBox(
+                width: 280,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: SizedBox(
+                        width: double.infinity,
+                        height: 260,
+                        child: Image.asset(
+                          selfie
+                              ? 'assets/illustrations/attendance_selfie_sample.jpg'
+                              : 'assets/illustrations/attendance_kiosk_sample.jpg',
+                          cacheWidth: 420,
+                          fit: BoxFit.cover,
+                          alignment:
+                              selfie ? Alignment.topCenter : Alignment.center,
+                          semanticLabel:
+                              selfie
+                                  ? 'Example selfie standing behind the kiosk'
+                                  : 'Example kiosk photo',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      height: 40,
+                      child: Center(
+                        child: Text(
+                          selfie
+                              ? 'Please click selfie standing behind the kiosk.'
+                              : 'Please click kiosk photo.',
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          style: Theme.of(dialogContext).textTheme.bodyMedium,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                Row(
+                  children: [
                     TextButton(
                       onPressed:
                           () => Navigator.of(dialogContext).pop('cancel'),
                       child: const Text('Cancel'),
                     ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: () => Navigator.of(dialogContext).pop('open'),
-                      icon: const Icon(Icons.photo_camera_outlined, size: 18),
-                      label: const Text('Open camera'),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed:
+                            () => Navigator.of(dialogContext).pop('open'),
+                        icon: const Icon(Icons.photo_camera_outlined, size: 18),
+                        label: const Text('Open camera'),
+                      ),
                     ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-    );
+                  ],
+                ),
+              ],
+            ),
+      );
+    } finally {
+      _promptOpen = false;
+    }
     if (!mounted) return;
-    if (action == 'skip') {
-      setState(() {
-        _selfieSkipped = true;
-        _selectedCamera = null;
-      });
-      await _promptAndPick();
-      return;
-    }
     if (action != 'open') {
-      if (_retakingIndex != null) {
-        setState(() => _retakingIndex = null);
-      } else if (cancelPopsWhenEmpty && _beforePunch && _shots.isEmpty) {
-        Navigator.of(context).pop();
-      }
+      setState(() {
+        _retakingIndex = null;
+        _pendingSelfie = null;
+      });
       return;
     }
-    setState(() => _selectedCamera = selfie ? CameraDevice.front : CameraDevice.rear);
+    setState(() {
+      _selectedCamera = selfie ? CameraDevice.front : CameraDevice.rear;
+      _pendingSelfie = selfie;
+    });
     await _pick(ImageSource.camera);
   }
 
@@ -280,6 +280,7 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
         'issue': widget.issue,
         if (widget.punchId != null) 'punchId': widget.punchId,
       });
+      if (!mounted) return;
       XFile? photo;
       try {
         photo = await ImagePicker().pickImage(
@@ -359,12 +360,6 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
       ], eagerError: true);
       final selfie = _punch && _takingSelfie;
       final retaking = _retakingIndex;
-      if (selfie && mounted && !await _confirmSelfie(jpeg)) {
-        if (mounted && _retakingIndex != null) {
-          setState(() => _retakingIndex = null);
-        }
-        return;
-      }
       final gps = location;
       if (gps != null &&
           (gps.timestamp.difference(capturedAt!).abs() >
@@ -384,13 +379,20 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
             time: capturedAt!,
             gps: gps,
           );
+          final existingIndex = _shots.indexWhere((s) => s.selfie == selfie);
           if (retaking != null && retaking < _shots.length) {
             _shots[retaking] = shot;
+          } else if (existingIndex != -1) {
+            _shots[existingIndex] = shot;
           } else {
             _shots.add(shot);
           }
+          if (selfie) {
+            _selfieSkipped = false;
+            _selectedCamera = null;
+          }
           _retakingIndex = null;
-          if (selfie) _selectedCamera = null;
+          _pendingSelfie = null;
           return;
         }
         _photo = jpeg;
@@ -398,9 +400,9 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
         _source = source;
         _capturedAt = capturedAt;
       });
-      if (_punch && retaking == null && selfie && _shots.length < 2) {
+      if (_punch && retaking == null && selfie && !_hasKiosk) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && !_busy) _promptAndPick();
+          if (mounted && !_busy) _promptAndPick(targetSelfie: false);
         });
       }
     } on StateError catch (error) {
@@ -423,44 +425,6 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-  }
-
-  Future<bool> _confirmSelfie(Uint8List bytes) async {
-    bool? hasFace;
-    try {
-      hasFace = await const MethodChannel('promoter_kiosk/selfie')
-          .invokeMethod<bool>('hasFace', bytes)
-          .timeout(const Duration(seconds: 8));
-    } on Exception {
-      hasFace = null;
-    }
-    if (hasFace == true) return true;
-    if (!mounted) return false;
-    return await showDialog<bool>(
-          context: context,
-          builder:
-              (context) => AlertDialog(
-                title: Text(
-                  hasFace == false
-                      ? 'No face detected'
-                      : 'Face check unavailable',
-                ),
-                content: const Text(
-                  'Retake the selfie or use this photo anyway.',
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(context, false),
-                    child: const Text('Retake'),
-                  ),
-                  FilledButton(
-                    onPressed: () => Navigator.pop(context, true),
-                    child: const Text('Use anyway'),
-                  ),
-                ],
-              ),
-        ) ??
-        false;
   }
 
   Future<Position> _workLocation() async {
@@ -644,7 +608,7 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
       );
 
   Widget _shotGalleryCard(BuildContext context, int index, AttendancePhoto shot) {
-    final title = shot.selfie ? 'Presenty photo' : 'Kiosk photo';
+    final title = shot.selfie ? 'Selfie' : 'Kiosk photo';
     final time = MaterialLocalizations.of(
       context,
     ).formatTimeOfDay(TimeOfDay.fromDateTime(shot.time.toLocal()));
@@ -715,11 +679,104 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
     );
   }
 
+  Widget _emptySlotCard(
+    BuildContext context, {
+    required bool selfie,
+    bool skipped = false,
+  }) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final title = selfie ? 'Selfie' : 'Kiosk photo';
+    return Card(
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color:
+              skipped
+                  ? colors.outlineVariant
+                  : colors.primary.withValues(alpha: 0.35),
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap:
+            _busy
+                ? null
+                : () {
+                  if (skipped) setState(() => _selfieSkipped = false);
+                  _promptAndPick(targetSelfie: selfie);
+                },
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                skipped
+                    ? Icons.hide_image_outlined
+                    : selfie
+                    ? Icons.face_outlined
+                    : Icons.storefront_outlined,
+                size: 40,
+                color: skipped ? colors.outline : colors.primary,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleSmall,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                skipped ? 'Skipped' : 'Tap to click',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: skipped ? colors.outline : colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 10),
+              if (skipped)
+                TextButton(
+                  onPressed:
+                      _busy
+                          ? null
+                          : () {
+                            setState(() => _selfieSkipped = false);
+                            _promptAndPick(targetSelfie: true);
+                          },
+                  child: const Text('Add photo'),
+                )
+              else
+                TextButton(
+                  onPressed:
+                      _busy ? null : () => _promptAndPick(targetSelfie: selfie),
+                  child: const Text('Take photo'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _slotCard(BuildContext context, {required bool selfie}) {
+    final index = _shots.indexWhere((shot) => shot.selfie == selfie);
+    if (index != -1) {
+      return _shotGalleryCard(context, index, _shots[index]);
+    }
+    return _emptySlotCard(
+      context,
+      selfie: selfie,
+      skipped: selfie && _selfieSkipped,
+    );
+  }
+
   Widget _attendancePage(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final count = _shots.length;
-    void capture() => _promptAndPick();
+    void captureNext() =>
+        _promptAndPick(targetSelfie: _needsSelfie ? true : false);
     return PopScope(
       canPop: !_busy,
       child: Scaffold(
@@ -751,8 +808,11 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
               Row(
                 children: [
                   Icon(
-                    _readyToConfirm ? Icons.check_circle : Icons.photo_camera_outlined,
-                    color: _readyToConfirm ? Colors.green.shade700 : colors.primary,
+                    _readyToConfirm
+                        ? Icons.check_circle
+                        : Icons.photo_camera_outlined,
+                    color:
+                        _readyToConfirm ? Colors.green.shade700 : colors.primary,
                     size: 20,
                   ),
                   const SizedBox(width: 8),
@@ -761,11 +821,7 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
                       _beforePunch
                           ? (_readyToConfirm
                               ? 'Review your photos before punching in'
-                              : _selfieSkipped
-                              ? 'Step 1 of 1: Kiosk photo'
-                              : _needsSelfie
-                              ? 'Step 1 of 2: Presenty photo'
-                              : 'Step 2 of 2: Kiosk photo')
+                              : 'Select a photo slot or tap Continue')
                           : 'Punched in',
                       style: theme.textTheme.titleSmall,
                     ),
@@ -773,56 +829,18 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
                 ],
               ),
               const SizedBox(height: 16),
-              if (!_readyToConfirm && (count == 0 || _needsSelfie))
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 28,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colors.primary.withValues(alpha: 0.05),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: colors.primary.withValues(alpha: 0.16),
-                    ),
-                  ),
-                  child: Column(
-                    children: [
-                      Icon(
-                        _needsSelfie
-                            ? Icons.face_outlined
-                            : Icons.storefront_outlined,
-                        size: 52,
-                        color: colors.primary,
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        _needsSelfie
-                            ? 'Please click a selfie with your kiosk'
-                            : 'Please click the kiosk photo',
-                        style: theme.textTheme.titleMedium,
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                  ),
-                ),
-              if (_shots.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                GridView.builder(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
-                    mainAxisSpacing: 12,
-                    crossAxisSpacing: 12,
-                    childAspectRatio: 0.66,
-                  ),
-                  itemCount: _shots.length,
-                  itemBuilder:
-                      (context, index) =>
-                          _shotGalleryCard(context, index, _shots[index]),
-                ),
-              ],
+              GridView.count(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                crossAxisCount: 2,
+                mainAxisSpacing: 12,
+                crossAxisSpacing: 12,
+                childAspectRatio: 0.66,
+                children: [
+                  _slotCard(context, selfie: true),
+                  _slotCard(context, selfie: false),
+                ],
+              ),
               const SizedBox(height: 20),
               if (_message != null)
                 Padding(
@@ -845,28 +863,102 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
                   ),
                 )
               else if (!_readyToConfirm)
-                Row(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: capture,
-                        icon: const Icon(Icons.photo_camera_outlined),
-                        label: Text(
-                          _needsSelfie ? 'Take selfie' : 'Take kiosk photo',
+                    if (_shots.length == 1)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.warning_amber_rounded,
+                              size: 18,
+                              color: Colors.orange.shade800,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                'Please upload both photos (Selfie & Kiosk photo).',
+                                textAlign: TextAlign.center,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: Colors.orange.shade900,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
+                    FilledButton.icon(
+                      onPressed: captureNext,
+                      icon: const Icon(Icons.photo_camera_outlined),
+                      label: const Text('Continue'),
                     ),
-                    if (_needsSelfie) ...[
-                      const SizedBox(width: 8),
-                      TextButton(
-                        onPressed:
-                            () => setState(() {
-                              _selfieSkipped = true;
-                              _selectedCamera = null;
-                            }),
-                        child: const Text('Skip'),
-                      ),
-                    ],
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed:
+                          _beforePunch
+                              ? () async {
+                                if (_shots.length == 1) {
+                                  final missing =
+                                      _hasSelfie ? 'Kiosk photo' : 'Selfie';
+                                  final proceed =
+                                      await showDialog<bool>(
+                                        context: context,
+                                        builder:
+                                            (dialogContext) => AlertDialog(
+                                              icon: Icon(
+                                                Icons.warning_amber_rounded,
+                                                color: Colors.orange.shade800,
+                                                size: 28,
+                                              ),
+                                              title: const Text(
+                                                'Upload both photos',
+                                              ),
+                                              content: Text(
+                                                'Please upload both Selfie and Kiosk photo ($missing is missing). Do you want to punch in anyway?',
+                                                textAlign: TextAlign.center,
+                                              ),
+                                              actions: [
+                                                TextButton(
+                                                  onPressed:
+                                                      () => Navigator.of(
+                                                        dialogContext,
+                                                      ).pop(false),
+                                                  child: Text('Take $missing'),
+                                                ),
+                                                FilledButton(
+                                                  onPressed:
+                                                      () => Navigator.of(
+                                                        dialogContext,
+                                                      ).pop(true),
+                                                  child: const Text(
+                                                    'Punch in anyway',
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                      ) ??
+                                      false;
+                                  if (!mounted) return;
+                                  if (!proceed) {
+                                    await _promptAndPick(
+                                      targetSelfie: !_hasSelfie,
+                                    );
+                                    return;
+                                  }
+                                }
+                                if (mounted) {
+                                  Navigator.of(
+                                    context,
+                                  ).pop(List<AttendancePhoto>.of(_shots));
+                                }
+                              }
+                              : () => Navigator.of(context).pop(),
+                      child: Text(_beforePunch ? 'Skip & Punch in' : 'Cancel'),
+                    ),
                   ],
                 )
               else

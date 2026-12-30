@@ -395,7 +395,11 @@ class AttendanceTrackingService {
     Position? position;
     if (accessGranted) {
       try {
-        position = await _punchPosition(assigned, emulatorGps);
+        position = await _punchPosition(
+          assigned,
+          emulatorGps,
+          accessAlreadyChecked: requestAccess != null,
+        );
       } on Exception {
         if (beforePunch == null) rethrow;
       } on StateError {
@@ -470,8 +474,9 @@ class AttendanceTrackingService {
 
   Future<Position> _punchPosition(
     PromoterProfile assigned,
-    bool emulatorGps,
-  ) async {
+    bool emulatorGps, {
+    bool accessAlreadyChecked = false,
+  }) async {
     if (!emulatorGps && !await _tokens.locationConsentGiven()) {
       throw StateError('Enable location access before punching in.');
     }
@@ -484,7 +489,9 @@ class AttendanceTrackingService {
                 LocationAccuracyStatus.precise)) {
       throw StateError('Allow precise background location before punching in.');
     }
-    if (!emulatorGps && defaultTargetPlatform == TargetPlatform.android) {
+    if (!emulatorGps &&
+        !accessAlreadyChecked &&
+        defaultTargetPlatform == TargetPlatform.android) {
       final allowed = await const MethodChannel(
         'promoter_kiosk/notifications',
       ).invokeMethod<bool>('requestAttendanceNotificationPermission');
@@ -510,17 +517,36 @@ class AttendanceTrackingService {
         speedAccuracy: 0,
       );
     } else {
+      Position? recent;
       try {
-        position = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.high,
-            timeLimit: Duration(seconds: 30),
-          ),
+        recent = await Geolocator.getLastKnownPosition().timeout(
+          const Duration(milliseconds: 500),
+          onTimeout: () => null,
         );
-      } on TimeoutException {
-        throw StateError(
-          'GPS could not get a location. Move to an open area and retry.',
-        );
+      } catch (_) {}
+      final recentFresh =
+          recent != null &&
+          !recent.isMocked &&
+          recent.accuracy > 0 &&
+          recent.accuracy <= 50 &&
+          !DateTime.now().toUtc().difference(recent.timestamp.toUtc()).isNegative &&
+          DateTime.now().toUtc().difference(recent.timestamp.toUtc()) <=
+              const Duration(seconds: 20);
+      if (recentFresh) {
+        position = recent;
+      } else {
+        try {
+          position = await Geolocator.getCurrentPosition(
+            locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.high,
+              timeLimit: Duration(seconds: 15),
+            ),
+          );
+        } on TimeoutException {
+          throw StateError(
+            'GPS could not get a location. Move to an open area and retry.',
+          );
+        }
       }
     }
     final capturedAt = position.timestamp.toUtc();

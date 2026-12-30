@@ -161,7 +161,7 @@ class PromoterPhoto {
     'PROFILE' => 'Profile photo',
     'ISSUE' => 'Issue report',
     'PUNCH_IN' => switch (note) {
-      'Store selfie' || 'Presenty photo' => 'Presenty photo',
+      'Store selfie' || 'Presenty photo' || 'Selfie' => 'Selfie',
       'Kiosk photo' => 'Kiosk photo',
       _ => 'Attendance photo',
     },

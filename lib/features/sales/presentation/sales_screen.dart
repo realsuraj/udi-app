@@ -548,22 +548,82 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     context: context,
     builder:
         (context) => AlertDialog(
-          title: const Text('Start punch-in?'),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          iconPadding: const EdgeInsets.only(top: 24, bottom: 8),
+          titlePadding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+          contentPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+          actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          icon: Container(
+            width: 52,
+            height: 52,
+            decoration: const BoxDecoration(
+              color: Color(0xFFFFEEEB),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.photo_camera_outlined,
+              color: loackerRed,
+              size: 26,
+            ),
+          ),
+          title: const Text(
+            'Start punch-in?',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+          ),
           content: const Text(
-            'Photo capture was interrupted. Retry taking photos or start the timer without photos?',
+            'Photo capture was interrupted. Retry taking photos or start your shift without photos.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 14, height: 1.4),
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, 'cancel'),
-              child: const Text('Cancel'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(context, 'retry'),
-              child: const Text('Retry'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, 'start'),
-              child: const Text('Start punch-in'),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                FilledButton.icon(
+                  onPressed: () => Navigator.pop(context, 'retry'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(46),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  icon: const Icon(Icons.refresh, size: 18),
+                  label: const Text('Retry photos'),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(context, 'start'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 44),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        child: const Text('Punch in anyway'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextButton(
+                        onPressed: () => Navigator.pop(context, 'cancel'),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 44),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        child: const Text('Cancel'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ],
         ),
@@ -596,6 +656,7 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     String punchId,
     List<AttendancePhoto> photos,
   ) async {
+    if (photos.isEmpty) return;
     try {
       for (final photo in photos) {
         if (await _tokens.userId() != owner) return;
@@ -1053,7 +1114,6 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     }
   }
 
-  @override
   Future<Uint8List> _loadDailySalesImage() async {
     final owner = await _ownerId;
     if (owner == null || await _tokens.userId() != owner) {
@@ -1066,6 +1126,18 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
     );
   }
 
+  Future<String> _loadDailySalesText() async {
+    final owner = await _ownerId;
+    if (owner == null || await _tokens.userId() != owner) {
+      throw StateError('Sign in to share sales.');
+    }
+    final queue = await _offlineQueue;
+    return dailySalesLines(
+      await queue.todaySales(owner),
+      await queue.products(owner),
+    ).join('\n');
+  }
+
   bool _isToday(DateTime value) {
     final local = value.toLocal();
     final now = DateTime.now();
@@ -1074,6 +1146,7 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
         local.day == now.day;
   }
 
+  @override
   Widget build(BuildContext context) {
     return LoackerPage(
       title: 'Sales',
@@ -1083,6 +1156,7 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
           color: Colors.white,
           fileName: 'UDI-sales.png',
           load: _loadDailySalesImage,
+          loadText: _loadDailySalesText,
         ),
         PopupMenuButton<String>(
           tooltip: 'More options',
@@ -1190,6 +1264,7 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
             color: loackerRed,
             fileName: 'UDI-sales.png',
             load: _loadDailySalesImage,
+            loadText: _loadDailySalesText,
           ),
         ],
       ),
@@ -1769,7 +1844,6 @@ class _LocationHeaderState extends State<_LocationHeader> {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _yourLocation(profile),
             IconButton(
               tooltip:
                   _findingCoordinates
@@ -1869,75 +1943,6 @@ class _LocationHeaderState extends State<_LocationHeader> {
     }
     return '$start \u2013 $end';
   }
-
-  Widget _yourLocation(PromoterProfile profile) {
-    if (!profile.hasAssignedKioskCoordinates &&
-        (profile.coordinateRequestStatus == 'PENDING' ||
-            profile.coordinateRequestStatus == 'REJECTED')) {
-      return _locationStatus(
-        label:
-            profile.coordinateRequestStatus == 'PENDING'
-                ? 'Kiosk coordinates awaiting approval'
-                : 'Coordinates rejected. Tap the location icon to retry.',
-      );
-    }
-    if (!profile.trackingAuthorized || !profile.hasLocationAndShift) {
-      return _locationStatus(
-        label: 'Time outside this shift is recorded as OT',
-      );
-    }
-    if (_currentPosition == null) {
-      return _locationLoading();
-    }
-    return FutureBuilder<Position?>(
-      future: _currentPosition,
-      builder: (context, snapshot) {
-        final position = snapshot.data;
-        if (snapshot.hasError) {
-          return _locationStatus(label: 'Current location unavailable');
-        }
-        if (snapshot.connectionState != ConnectionState.done) {
-          return _locationLoading();
-        }
-        if (position == null) {
-          return _locationStatus(label: 'Enable precise GPS access');
-        }
-        final latitude = profile.latitude;
-        final longitude = profile.longitude;
-        final coordinates =
-            '${position.latitude.toStringAsFixed(5)}, '
-            '${position.longitude.toStringAsFixed(5)}';
-        if (latitude == null || longitude == null) {
-          return _locationStatus(label: coordinates);
-        }
-        final inRange =
-            Geolocator.distanceBetween(
-              latitude,
-              longitude,
-              position.latitude,
-              position.longitude,
-            ) <=
-            profile.geofenceRadiusMeters;
-        return Tooltip(
-          message:
-              '${inRange ? 'You are in range' : 'You are out of range'} Â· $coordinates',
-          child: Icon(
-            inRange ? Icons.check_circle_outline : Icons.location_off_outlined,
-            size: 17,
-            color: inRange ? const Color(0xFF37852C) : loackerRed,
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _locationStatus({required String label}) =>
-      Semantics(label: label, child: const SizedBox.shrink());
-
-  Widget _locationLoading() => ShimmerLoading(
-    label: 'Checking current location',
-    child: const ShimmerBar(width: 17, height: 17, radius: 8),
-  );
 }
 
 class _RecentSaleRow extends StatelessWidget {

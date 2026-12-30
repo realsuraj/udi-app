@@ -1,10 +1,6 @@
 package com.example.promoter_kiosk
 
 import android.Manifest
-import android.graphics.BitmapFactory
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.face.FaceDetection
-import com.google.mlkit.vision.face.FaceDetectorOptions
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -37,20 +33,6 @@ class MainActivity : FlutterFragmentActivity() {
         handlePunchOutIntent(intent)
     }
 
-    private fun checkFace(bytes: ByteArray, result: MethodChannel.Result) {
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        if (bitmap == null) {
-            result.success(null)
-            return
-        }
-        val detector = FaceDetection.getClient(FaceDetectorOptions.Builder().build())
-        detector.process(InputImage.fromBitmap(bitmap, 0)).addOnCompleteListener { task ->
-            detector.close()
-            bitmap.recycle()
-            result.success(if (task.isSuccessful) task.result.isNotEmpty() else null)
-        }
-    }
-
     private var notificationPermissionResult: MethodChannel.Result? = null
 
     private val notificationPermissionLauncher =
@@ -72,11 +54,6 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "promoter_kiosk/selfie")
-            .setMethodCallHandler { call, result ->
-                if (call.method == "hasFace") checkFace(call.arguments as ByteArray, result)
-                else result.notImplemented()
-            }
         AppUpdateInstaller(this).register(flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "promoter_kiosk/attendance")
             .setMethodCallHandler { call, result ->
