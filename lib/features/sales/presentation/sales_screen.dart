@@ -1669,58 +1669,7 @@ class _LocationHeader extends StatefulWidget {
 }
 
 class _LocationHeaderState extends State<_LocationHeader> {
-  Future<Position?>? _currentPosition;
   bool _findingCoordinates = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadCurrentPositionFor(widget.profile);
-  }
-
-  @override
-  void didUpdateWidget(covariant _LocationHeader oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.profile != widget.profile) {
-      _currentPosition = null;
-      _loadCurrentPositionFor(widget.profile);
-    }
-  }
-
-  void _loadCurrentPositionFor(Future<PromoterProfile> profileFuture) {
-    profileFuture
-        .then((profile) {
-          if (mounted &&
-              profileFuture == widget.profile &&
-              (profile.hasAssignedKioskCoordinates ||
-                  (profile.coordinateRequestStatus != 'PENDING' &&
-                      profile.coordinateRequestStatus != 'REJECTED')) &&
-              profile.trackingAuthorized &&
-              profile.hasLocationAndShift) {
-            setState(() {
-              _currentPosition = _readCurrentPosition();
-            });
-          }
-        })
-        .catchError((_) {});
-  }
-
-  Future<Position?> _readCurrentPosition() async {
-    if (!await Geolocator.isLocationServiceEnabled()) return null;
-    if (await Geolocator.checkPermission() != LocationPermission.always) {
-      return null;
-    }
-    if (await Geolocator.getLocationAccuracy() !=
-        LocationAccuracyStatus.precise) {
-      return null;
-    }
-    return Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        timeLimit: Duration(seconds: 8),
-      ),
-    );
-  }
 
   Future<void> _openKioskLocation() async {
     if (_findingCoordinates) return;
@@ -1728,18 +1677,15 @@ class _LocationHeaderState extends State<_LocationHeader> {
     try {
       final profile = await widget.refreshProfile(afterSubmission: false);
       if (!mounted) return;
-      if (profile.hasAssignedKioskCoordinates) {
-        await showAssignedKioskCoordinates(context, profile);
-      } else if (profile.coordinateRequestStatus != 'PENDING' &&
-          await requestKioskCoordinates(context, profile) &&
-          mounted) {
+      final submitted = await showCurrentLocationSheet(context, profile);
+      if (submitted && mounted) {
         await widget.refreshProfile(afterSubmission: true);
       }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Could not load the kiosk location. Try again.'),
+            content: Text('Could not open current location. Try again.'),
           ),
         );
       }
@@ -1848,40 +1794,7 @@ class _LocationHeaderState extends State<_LocationHeader> {
         name: profile.fullName,
         profilePhotoUrl: profile.profilePhotoUrl,
         compact: widget.compact,
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            IconButton(
-              tooltip:
-                  _findingCoordinates
-                      ? 'Loading kiosk location...'
-                      : profile.hasAssignedKioskCoordinates
-                      ? 'View kiosk coordinates'
-                      : profile.coordinateRequestStatus == 'PENDING'
-                      ? 'Check coordinate approval'
-                      : 'Send kiosk coordinates for approval',
-              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
-              padding: const EdgeInsets.all(6),
-              style: IconButton.styleFrom(
-                backgroundColor: Colors.white,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: _findingCoordinates ? null : _openKioskLocation,
-              icon:
-                  _findingCoordinates
-                      ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                      : const Icon(
-                        Icons.my_location,
-                        size: 20,
-                        color: loackerRed,
-                      ),
-            ),
-          ],
-        ),
+        trailing: const SizedBox.shrink(),
         details: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1917,15 +1830,83 @@ class _LocationHeaderState extends State<_LocationHeader> {
                 ),
                 if (profile.hasAssignedKioskCoordinates &&
                     profile.coordinateRequestStatus == 'APPROVED')
-                  const Tooltip(
-                    message: 'Kiosk coordinates approved by admin',
-                    child: Icon(
-                      Icons.verified,
-                      size: 15,
-                      color: Color(0xFF37852C),
+                  const Padding(
+                    padding: EdgeInsets.only(left: 4),
+                    child: Tooltip(
+                      message: 'Kiosk coordinates approved by admin',
+                      child: Icon(
+                        Icons.verified,
+                        size: 15,
+                        color: Color(0xFF37852C),
+                      ),
                     ),
                   ),
               ],
+            ),
+            SizedBox(height: widget.compact ? 7 : 9),
+            Semantics(
+              button: true,
+              label: 'Open get current location',
+              child: Material(
+                color: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                  side: const BorderSide(color: Color(0xFFEACFC9)),
+                ),
+                elevation: 0.5,
+                shadowColor: const Color(0x1F192134),
+                child: InkWell(
+                  onTap: _findingCoordinates ? null : _openKioskLocation,
+                  borderRadius: BorderRadius.circular(20),
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: widget.compact ? 9 : 11,
+                      vertical: widget.compact ? 4 : 5,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_findingCoordinates)
+                          const SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: loackerRed,
+                            ),
+                          )
+                        else
+                          const Icon(
+                            Icons.my_location_rounded,
+                            size: 14,
+                            color: loackerRed,
+                          ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            _findingCoordinates
+                                ? 'Opening location…'
+                                : 'Get current location',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: loackerInk,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        const Icon(
+                          Icons.chevron_right_rounded,
+                          size: 15,
+                          color: loackerRed,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
           ],
         ),
