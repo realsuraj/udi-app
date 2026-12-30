@@ -3,6 +3,7 @@
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -1032,10 +1033,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
     final progress = total == 0 ? 0.0 : completed / total;
     return Container(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-       
-      ),
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(20)),
       child: DefaultTextStyle.merge(
         style: const TextStyle(color: Color(0xFF5E2730)),
         child: Column(
@@ -1098,7 +1096,8 @@ class _TrackerScreenState extends State<TrackerScreen> {
                     const Color(0xFF236099),
                   ),
                 ]) ...[
-                  if (item != (
+                  if (item !=
+                      (
                         'Visits',
                         visits.length,
                         Icons.event_outlined,
@@ -1515,27 +1514,29 @@ class _TrackerScreenState extends State<TrackerScreen> {
                       ? null
                       : editDefaultLocation,
             ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(
-                Icons.my_location_outlined,
-                color: loackerAccent,
+            if (!kIsWeb) ...[
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(
+                  Icons.my_location_outlined,
+                  color: loackerAccent,
+                ),
+                title: const Text('Location services'),
+                subtitle: const Text('Manage device location settings'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Geolocator.openLocationSettings(),
               ),
-              title: const Text('Location services'),
-              subtitle: const Text('Manage device location settings'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Geolocator.openLocationSettings(),
-            ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(
-                Icons.settings_outlined,
-                color: loackerAccent,
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(
+                  Icons.settings_outlined,
+                  color: loackerAccent,
+                ),
+                title: const Text('App permissions'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Geolocator.openAppSettings(),
               ),
-              title: const Text('App permissions'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Geolocator.openAppSettings(),
-            ),
+            ],
           ],
         ),
       ),
@@ -1550,33 +1551,35 @@ class _TrackerScreenState extends State<TrackerScreen> {
               title: const Text('Account role'),
               subtitle: Text(roleLabel),
             ),
-            const Divider(height: 1),
-            FutureBuilder<AppVersion?>(
-              future: appVersion,
-              builder:
-                  (context, snapshot) => ListTile(
-                    leading: const Icon(
-                      Icons.info_outline,
-                      color: loackerAccent,
+            if (!kIsWeb) ...[
+              const Divider(height: 1),
+              FutureBuilder<AppVersion?>(
+                future: appVersion,
+                builder:
+                    (context, snapshot) => ListTile(
+                      leading: const Icon(
+                        Icons.info_outline,
+                        color: loackerAccent,
+                      ),
+                      title: const Text('App version'),
+                      subtitle: Text(snapshot.data?.label ?? 'UDI Kiosk'),
                     ),
-                    title: const Text('App version'),
-                    subtitle: Text(snapshot.data?.label ?? 'UDI Kiosk'),
-                  ),
-            ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(
-                Icons.system_update_outlined,
-                color: loackerAccent,
               ),
-              title: const Text('Check for updates'),
-              subtitle:
-                  widget.onCheckForUpdates == null
-                      ? const Text('Unavailable on this device')
-                      : null,
-              trailing: const Icon(Icons.chevron_right),
-              onTap: widget.onCheckForUpdates,
-            ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(
+                  Icons.system_update_outlined,
+                  color: loackerAccent,
+                ),
+                title: const Text('Check for updates'),
+                subtitle:
+                    widget.onCheckForUpdates == null
+                        ? const Text('Unavailable on this device')
+                        : null,
+                trailing: const Icon(Icons.chevron_right),
+                onTap: widget.onCheckForUpdates,
+              ),
+            ],
           ],
         ),
       ),
@@ -1921,7 +1924,11 @@ class _DisplayPhotoState extends State<_DisplayPhoto> {
   Widget unavailable() => IconButton(
     tooltip: 'Photo unavailable. Retry',
     padding: EdgeInsets.zero,
-    onPressed: () => setState(() => image = fetch()),
+    onPressed: () {
+      setState(() {
+        image = fetch();
+      });
+    },
     icon: const Icon(Icons.broken_image_outlined, size: 20, color: _muted),
   );
 

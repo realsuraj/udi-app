@@ -5,11 +5,15 @@ class SalesSummary {
     required this.todayRevenue,
     required this.unitsSold,
     this.incentiveAmount,
+    this.todayIncentiveAmount,
+    this.previousIncentiveAmount,
   });
 
   final double todayRevenue;
   final int unitsSold;
   final double? incentiveAmount;
+  final double? todayIncentiveAmount;
+  final double? previousIncentiveAmount;
 
   factory SalesSummary.fromJson(Map<String, dynamic> json) => SalesSummary(
     todayRevenue: (json['todayRevenue'] as num?)?.toDouble() ?? 0,

@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter/services.dart';
@@ -188,42 +189,44 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
         const SizedBox(height: 8),
-        SizedBox(
-          height: 48,
-          child:
-              _role == 'PROMOTER'
-                  ? Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Flexible(
-                        child: TextButton.icon(
-                          style: TextButton.styleFrom(
-                            foregroundColor: loackerRed,
-                            textStyle: const TextStyle(
-                              fontFamily: 'Roboto',
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
+        if (!kIsWeb)
+          SizedBox(
+            height: 48,
+            child:
+                _role == 'PROMOTER'
+                    ? Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Flexible(
+                          child: TextButton.icon(
+                            style: TextButton.styleFrom(
+                              foregroundColor: loackerRed,
+                              textStyle: const TextStyle(
+                                fontFamily: 'Roboto',
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
+                            onPressed:
+                                loading
+                                    ? null
+                                    : () => showDialog<void>(
+                                      context: context,
+                                      builder:
+                                          (_) => const OfflineAccessDialog(),
+                                    ),
+                            icon: const KioskIcon(
+                              'offline',
+                              size: 17,
+                              color: loackerRed,
+                            ),
+                            label: const Text('Offline Access'),
                           ),
-                          onPressed:
-                              loading
-                                  ? null
-                                  : () => showDialog<void>(
-                                    context: context,
-                                    builder: (_) => const OfflineAccessDialog(),
-                                  ),
-                          icon: const KioskIcon(
-                            'offline',
-                            size: 17,
-                            color: loackerRed,
-                          ),
-                          label: const Text('Offline Access'),
                         ),
-                      ),
-                    ],
-                  )
-                  : null,
-        ),
+                      ],
+                    )
+                    : null,
+          ),
       ],
     ),
   );

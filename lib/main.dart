@@ -35,16 +35,21 @@ void main() {
       providers: [
         RepositoryProvider<TokenStore>.value(value: dependencies.tokenStore),
         RepositoryProvider<ApiClient>.value(value: dependencies.apiClient),
-        RepositoryProvider<SalesOrders>.value(value: dependencies.salesOrders),
+        if (!kIsWeb)
+          RepositoryProvider<SalesOrders>.value(
+            value: dependencies.salesOrders,
+          ),
         RepositoryProvider<InventorySync>.value(
           value: dependencies.inventorySync,
         ),
-        RepositoryProvider<OfflineAccessService>.value(
-          value: dependencies.offlineAccessService,
-        ),
-        RepositoryProvider<AttendanceTrackingService>.value(
-          value: dependencies.attendanceTrackingService,
-        ),
+        if (!kIsWeb)
+          RepositoryProvider<OfflineAccessService>.value(
+            value: dependencies.offlineAccessService,
+          ),
+        if (!kIsWeb)
+          RepositoryProvider<AttendanceTrackingService>.value(
+            value: dependencies.attendanceTrackingService,
+          ),
         RepositoryProvider<ProductsRevisionCubit>.value(
           value: dependencies.productsRevision,
         ),

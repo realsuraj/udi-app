@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -46,6 +47,7 @@ class _PromoterNavigationState extends State<PromoterNavigation>
   @override
   void initState() {
     super.initState();
+    if (kIsWeb) return;
     WidgetsBinding.instance.addObserver(this);
     _locationStatus = Geolocator.getServiceStatusStream().listen((status) {
       if (status == ServiceStatus.disabled && !_starting && !_checkingAccess) {
@@ -53,8 +55,7 @@ class _PromoterNavigationState extends State<PromoterNavigation>
       }
     }, onError: (Object _) {});
     _locationReminderTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (WidgetsBinding.instance.lifecycleState ==
-              AppLifecycleState.resumed &&
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
           !_starting &&
           !_checkingAccess) {
         unawaited(_showLocationConsentIfNeeded());

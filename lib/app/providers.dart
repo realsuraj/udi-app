@@ -1,5 +1,6 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 
 import '../core/network/api_client.dart';
 import '../core/security/token_store.dart';
@@ -12,16 +13,21 @@ import '../features/sales/presentation/products_revision.dart';
 
 class AppDependencies {
   AppDependencies()
-    : tokenStore = TokenStore(const FlutterSecureStorage()),
+    : tokenStore = TokenStore(
+        const FlutterSecureStorage(
+          webOptions: WebOptions(useSessionStorage: true),
+        ),
+      ),
       productsRevision = ProductsRevisionCubit() {
     apiClient = ApiClient(tokenStore);
-    offlineQueue = OfflineSalesQueue.open();
+    if (!kIsWeb) offlineQueue = OfflineSalesQueue.open();
     inventorySync = InventorySync(
-      queue: offlineQueue,
+      queue: kIsWeb ? null : offlineQueue,
       api: apiClient,
       tokens: tokenStore,
       onKioskStockChanged: productsRevision.increment,
     );
+    if (kIsWeb) return;
     salesOrders = SalesOrders(
       queue: offlineQueue,
       api: apiClient,
@@ -45,9 +51,10 @@ class AppDependencies {
   final ProductsRevisionCubit productsRevision;
 
   void dispose() {
-    unawaited(attendanceTrackingService.stop(stopNative: false));
     unawaited(inventorySync.close());
     unawaited(productsRevision.close());
+    if (kIsWeb) return;
+    unawaited(attendanceTrackingService.stop(stopNative: false));
     unawaited(
       offlineQueue.then((queue) => queue.close()).catchError((Object _) {}),
     );

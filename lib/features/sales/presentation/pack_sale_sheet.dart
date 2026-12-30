@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -205,7 +206,7 @@ class _PackSaleSheetState extends State<PackSaleSheet> {
                   child: Text(
                     _saving
                         ? 'Saving...'
-                        : _items.length > 1
+                        : !kIsWeb && _items.length > 1
                         ? 'Save ${_items.length} sales'
                         : 'Save sale',
                   ),

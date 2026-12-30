@@ -26,7 +26,7 @@ class OrderCard extends StatelessWidget {
               sale.transactionId.length > 8 ? 8 : sale.transactionId.length,
             )
             .toUpperCase();
-    final synced = sale.status == 'SYNCED';
+    final synced = sale.status == 'SYNCED' || sale.status == 'CONFIRMED';
     final pending = sale.status == 'PENDING';
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),

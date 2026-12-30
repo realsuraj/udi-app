@@ -26,7 +26,7 @@ class InventorySync {
   });
 
   static const _snapshotKey = 'inventory_balances';
-  final Future<OfflineSalesQueue> queue;
+  final Future<OfflineSalesQueue>? queue;
   final ApiClient api;
   final TokenStore tokens;
   final void Function() onKioskStockChanged;
@@ -53,7 +53,21 @@ class InventorySync {
         error: 'Sign in online to view and submit inventory counts.',
       );
     }
-    final storage = await queue;
+    if (queue == null) {
+      final snapshot = await api.getInventory(ownerId: owner);
+      final catalog = await api.getProducts();
+      return (
+        snapshot: snapshot,
+        entries: const <InventoryCount>[],
+        imageUrls: {
+          for (final product in catalog)
+            if (product.imageUrl case final url?) product.id: url,
+        },
+        online: true,
+        error: null,
+      );
+    }
+    final storage = await queue!;
     final cached = await storage.readSnapshot(owner, _snapshotKey);
     final catalog =
         cached == null
@@ -82,7 +96,17 @@ class InventorySync {
     if (entries.isEmpty) return;
     if (await _owner() != owner)
       throw StateError('Your session changed. Reopen inventory.');
-    final storage = await queue;
+    if (queue == null) {
+      try {
+        for (final entry in entries) {
+          await _submit(owner, entry);
+        }
+      } finally {
+        stockChanged();
+      }
+      return;
+    }
+    final storage = await queue!;
     final cached = await storage.readSnapshot(owner, _snapshotKey);
     if (cached is Map<String, dynamic> &&
         !InventorySnapshot.fromJson(cached).canUpdate) {
@@ -105,11 +129,12 @@ class InventorySync {
   Future<void> discardReview(String id) async {
     final owner = await _owner();
     if (owner == null) return;
-    await (await queue).inventoryCounts.remove(owner, id, reviewOnly: true);
+    await (await queue!).inventoryCounts.remove(owner, id, reviewOnly: true);
     _notify();
   }
 
   Future<void> synchronize({bool pendingOnly = false}) async {
+    if (queue == null) return;
     final running = _running;
     if (running != null) {
       await running;
@@ -122,7 +147,7 @@ class InventorySync {
   Future<void> _run(bool pendingOnly) async {
     final owner = await _owner();
     if (owner == null || _changes.isClosed) return;
-    final storage = await queue;
+    final storage = await queue!;
     final entries =
         (await storage.inventoryCounts.entries(
           owner,
@@ -144,14 +169,7 @@ class InventorySync {
             (await storage.pending(owner)).isNotEmpty)
           continue;
         try {
-          await api.saveInventoryCount(
-            ownerId: owner,
-            submissionId: entry.id,
-            locationId: entry.locationId,
-            product: entry.product,
-            balance: entry.balance,
-            count: entry.quantity,
-          );
+          await _submit(owner, entry);
           accepted.add(entry);
         } on DioException catch (error) {
           if (!{400, 403, 404, 409, 422}.contains(error.response?.statusCode))
@@ -202,6 +220,21 @@ class InventorySync {
     } catch (_) {
       // Sales can reload its catalog independently on the next online refresh.
     }
+  }
+
+  Future<void> _submit(String owner, InventoryCount entry) =>
+      api.saveInventoryCount(
+        ownerId: owner,
+        submissionId: entry.id,
+        locationId: entry.locationId,
+        product: entry.product,
+        balance: entry.balance,
+        count: entry.quantity,
+      );
+
+  void stockChanged() {
+    _notify();
+    if (!_changes.isClosed) onKioskStockChanged();
   }
 
   void _notify() {
