@@ -1312,7 +1312,6 @@ class _SalesScreenState extends State<SalesScreen> with WidgetsBindingObserver {
                   ],
                 ),
               ),
-              if (todayOrders.length > 4)
                 Align(
                   alignment: Alignment.center,
                   child: TextButton(

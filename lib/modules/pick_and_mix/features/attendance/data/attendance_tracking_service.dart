@@ -175,8 +175,17 @@ class AttendanceTrackingService {
         });
         cursor = page.last['local_row_id']! as int;
       }
+     } on DioException catch (error) {
+      debugPrint(
+        'Saved punches could not sync: '
+        'type=${error.type}, '
+        'status=${error.response?.statusCode}, '
+        'url=${error.requestOptions.uri}, '
+        'body=${error.response?.data}, '
+        'message=${error.message}',
+      );
     } catch (error) {
-      debugPrint('Saved punches could not sync: ${error.runtimeType}');
+      debugPrint('Saved punches could not sync: $error');
     } finally {
       _syncingPunches = false;
       final nextOwner = _punchSyncRequestedFor;
