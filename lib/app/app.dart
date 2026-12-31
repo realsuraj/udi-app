@@ -2,9 +2,10 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -33,8 +34,12 @@ class PromoterApp extends StatelessWidget {
       if (size.shortestSide >= 600 || size.longestSide > 1000) {
         return const MaterialApp(
           debugShowCheckedModeBanner: false,
-          home: Scaffold(
-            body: Center(child: Text('Open this app in a phone-sized window.')),
+          home: _DebugRibbonOverlay(
+            child: Scaffold(
+              body: Center(
+                child: Text('Open this app in a phone-sized window.'),
+              ),
+            ),
           ),
         );
       }
@@ -308,16 +313,18 @@ class _PromoterAppState extends State<_SessionApp> {
       routerDelegate: _router.routerDelegate,
       backButtonDispatcher: _backButtonDispatcher,
       builder:
-          (context, child) => AppUpdateOverlay(
-            child: child!,
-            dialog: switch (_pendingUpdate) {
-              final update? => AppUpdateDialog(
-                updates: _updates!,
-                release: update.release,
-                installedVersion: update.installed,
-              ),
-              null => null,
-            },
+          (context, child) => _DebugRibbonOverlay(
+            child: AppUpdateOverlay(
+              child: child!,
+              dialog: switch (_pendingUpdate) {
+                final update? => AppUpdateDialog(
+                  updates: _updates!,
+                  release: update.release,
+                  installedVersion: update.installed,
+                ),
+                null => null,
+              },
+            ),
           ),
     ),
   );
@@ -331,4 +338,61 @@ class _UpdateBackButtonDispatcher extends RootBackButtonDispatcher {
   @override
   Future<bool> didPopRoute() async =>
       updateRequired() || await super.didPopRoute();
+}
+
+bool get _showDebugRibbon =>
+    kDebugMode ||
+    (kIsWeb &&
+        const {'localhost', '127.0.0.1', '::1'}.contains(Uri.base.host));
+
+class _DebugRibbonOverlay extends StatelessWidget {
+  const _DebugRibbonOverlay({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_showDebugRibbon) return child;
+    return Stack(
+      children: [
+        child,
+        Positioned(
+          top: 26,
+          left: -58,
+          child: IgnorePointer(
+            child: ExcludeSemantics(
+              child: Transform.rotate(
+                angle: -math.pi / 4,
+                child: Container(
+                  width: 210,
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  alignment: Alignment.center,
+                  decoration: const BoxDecoration(
+                    color: Color.fromARGB(255, 240, 108, 7),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Color(0x47000000),
+                        blurRadius: 12,
+                        offset: Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: const DefaultTextStyle(
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 2.5,
+                      decoration: TextDecoration.none,
+                    ),
+                    child: Text('DEBUG'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
