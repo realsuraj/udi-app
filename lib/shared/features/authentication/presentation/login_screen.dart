@@ -191,55 +191,51 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
         const SizedBox(height: 8),
-        if (!kIsWeb)
+        if (!kIsWeb && _role == 'PROMOTER')
           SizedBox(
             height: 48,
-            child:
-                _role == 'PROMOTER'
-                    ? Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Flexible(
-                          child: TextButton.icon(
-                            style: TextButton.styleFrom(
-                              foregroundColor: loackerRed,
-                              textStyle: const TextStyle(
-                                fontFamily: 'Roboto',
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            onPressed:
-                                loading
-                                    ? null
-                                    : () => showDialog<void>(
-                                      context: context,
-                                      builder:
-                                          (_) => const OfflineAccessDialog(),
-                                    ),
-                            icon: const KioskIcon(
-                              'offline',
-                              size: 17,
-                              color: loackerRed,
-                            ),
-                            label: const Text('Offline Access'),
-                          ),
-                        ),
-                      ],
-                    )
-                    : Center(
-                      child: TextButton.icon(
-                        style: TextButton.styleFrom(
-                          foregroundColor: loackerRed,
-                        ),
-                        onPressed: loading ? null : _requestAccount,
-                        icon: const Icon(
-                          Icons.person_add_alt_1_outlined,
-                          size: 18,
-                        ),
-                        label: const Text('Request account'),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Flexible(
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      foregroundColor: loackerRed,
+                      textStyle: const TextStyle(
+                        fontFamily: 'Roboto',
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
+                    onPressed:
+                        loading
+                            ? null
+                            : () => showDialog<void>(
+                              context: context,
+                              builder: (_) => const OfflineAccessDialog(),
+                            ),
+                    icon: const KioskIcon(
+                      'offline',
+                      size: 17,
+                      color: loackerRed,
+                    ),
+                    label: const Text('Offline Access'),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else if (_role != 'PROMOTER')
+          SizedBox(
+            height: 48,
+            child: Center(
+              child: TextButton.icon(
+                style: TextButton.styleFrom(foregroundColor: loackerRed),
+                onPressed: loading ? null : _requestAccount,
+                icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
+                label: const Text('Request account'),
+              ),
+            ),
           ),
       ],
     ),

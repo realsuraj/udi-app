@@ -168,32 +168,34 @@ class _IndiaLocationFieldsState extends State<IndiaLocationFields> {
               optionsViewBuilder:
                   (context, select, options) => Align(
                     alignment: Alignment.topLeft,
-                    child: Material(
-                      elevation: 5,
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: bounds.maxWidth,
-                          maxHeight: 240,
-                        ),
-                        child: ListView.builder(
-                          padding: EdgeInsets.zero,
-                          shrinkWrap: true,
-                          itemCount: options.length,
-                          itemBuilder: (context, index) {
-                            final city = options.elementAt(index);
-                            return ListTile(
-                              title: Text(cityName(city)),
-                              subtitle:
-                                  city.contains(',')
-                                      ? Text(
-                                        city
-                                            .substring(city.indexOf(',') + 1)
-                                            .trim(),
-                                      )
-                                      : null,
-                              onTap: () => select(city),
-                            );
-                          },
+                    child: TextFieldTapRegion(
+                      child: Material(
+                        elevation: 5,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: bounds.maxWidth,
+                            maxHeight: 240,
+                          ),
+                          child: ListView.builder(
+                            padding: EdgeInsets.zero,
+                            shrinkWrap: true,
+                            itemCount: options.length,
+                            itemBuilder: (context, index) {
+                              final city = options.elementAt(index);
+                              return ListTile(
+                                title: Text(cityName(city)),
+                                subtitle:
+                                    city.contains(',')
+                                        ? Text(
+                                          city
+                                              .substring(city.indexOf(',') + 1)
+                                              .trim(),
+                                        )
+                                        : null,
+                                onTap: () => select(city),
+                              );
+                            },
+                          ),
                         ),
                       ),
                     ),

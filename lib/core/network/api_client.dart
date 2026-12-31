@@ -149,9 +149,9 @@ class ApiClient {
   }
 
   static bool get mobileTracker =>
-      !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.android ||
-          defaultTargetPlatform == TargetPlatform.iOS);
+      kIsWeb ||
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
 
   Future<Map<String, dynamic>> tracker(String tracker, int year) async {
     final response = await _dio.get<Map<String, dynamic>>(
