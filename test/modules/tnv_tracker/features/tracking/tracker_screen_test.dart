@@ -34,7 +34,11 @@ class _Api extends ApiClient {
   _Api(super.tokens);
 
   @override
-  Future<Map<String, dynamic>> tracker(String tracker, int year) async {
+  Future<Map<String, dynamic>> tracker(
+    String tracker,
+    int year, {
+    String? owner,
+  }) async {
     final travel = tracker == 'travel';
     final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
     return {
