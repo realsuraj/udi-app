@@ -24,7 +24,10 @@ class _Tokens extends TokenStore {
   Future<String?> lastLoginName() async => 'Test User';
 
   @override
-  Future<String?> userId() async => null;
+  Future<String?> userId() async => 'asm-1';
+
+  @override
+  Future<Map<String, dynamic>> trackerPreferences(String owner) async => {};
 }
 
 class _Api extends ApiClient {
@@ -49,6 +52,15 @@ class _Api extends ApiClient {
         ],
       },
       'rows': [
+        {
+          'serial': 2,
+          'asmId': 'other',
+          'city': 'Delhi',
+          'start': today,
+          'end': today,
+          'status': 'Planned',
+          'store': 'Another outlet',
+        },
         {
           'serial': 1,
           'revision': 1,
@@ -183,18 +195,31 @@ void main() {
     },
   );
 
-  testWidgets('store manager sees assigned display agenda and editor', (
-    tester,
-  ) async {
+  for (final role in ['ASM', 'HO', 'BRAND_MANAGER']) {
+    testWidgets('$role has a personal seven-day trip form', (tester) async {
+      await _open(tester, role);
+      expect(find.text('Delhi'), findsNothing);
+      await tester.tap(find.text('Plan a trip'));
+      await tester.pumpAndSettle();
+      expect(find.text('Name'), findsNothing);
+      expect(find.text('Schedule & status'), findsOneWidget);
+      final end = DateTime.now().add(const Duration(days: 6));
+      expect(find.text(DateFormat('d MMM yyyy').format(end)), findsOneWidget);
+    });
+  }
+
+  testWidgets('brand manager has a personal display editor', (tester) async {
     await _open(tester, 'BRAND_MANAGER');
-    expect(find.text('View visits'), findsOneWidget);
+    expect(find.text('Plan a trip'), findsOneWidget);
     await tester.tap(find.text('Store'));
     await tester.pumpAndSettle();
     expect(find.text('Central Store'), findsOneWidget);
-    expect(find.text('Test ASM'), findsOneWidget);
+    expect(find.text('Test ASM'), findsNothing);
+    expect(find.text('Another outlet'), findsNothing);
     expect(find.text('Travel'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.runAsync(() async {
+      await IndiaLocations.allCities();
       final states = await IndiaLocations.states();
       expect(states.any((state) => state['name'] == 'Maharashtra'), isTrue);
       expect(await IndiaLocations.cities('MH'), contains('Mumbai'));
@@ -203,10 +228,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Add display'), findsOneWidget);
     expect(find.text('Save display'), findsOneWidget);
+    expect(find.text('Name'), findsNothing);
+    expect(find.text('Schedule & status'), findsNothing);
+    expect(find.text('Add a photo (optional)'), findsOneWidget);
     expect(find.text('Outlet name'), findsOneWidget);
     expect(find.text('State / UT'), findsNothing);
     expect(find.text('Zone'), findsOneWidget);
     expect(find.text('City'), findsOneWidget);
+    final location = find.descendant(
+      of: find.byType(IndiaLocationFields),
+      matching: find.byType(TextFormField),
+    );
+    await tester.enterText(location.first, 'west01');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('WEST01'));
+    await tester.pumpAndSettle();
+    await tester.enterText(location.last, 'Mumb');
+    await tester.pumpAndSettle();
+    expect(find.text('Maharashtra'), findsWidgets);
+    await tester.tap(find.text('Add display'));
+    await tester.pumpAndSettle();
+    expect(find.text('Maharashtra'), findsNothing);
+    expect(find.text('Mumb'), findsOneWidget);
+    await tester.enterText(location.last, 'Mumba');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mumbai').last);
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isFalse);
+    await tester.tap(find.text('Brand'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Loacker').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Mumbai'), findsOneWidget);
+    expect(find.text('Maharashtra'), findsNothing);
+    expect(tester.testTextInput.isVisible, isFalse);
     expect(tester.takeException(), isNull);
   });
 

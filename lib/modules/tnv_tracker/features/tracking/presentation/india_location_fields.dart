@@ -110,11 +110,15 @@ class _IndiaLocationFieldsState extends State<IndiaLocationFields> {
       Autocomplete<String>(
         initialValue: TextEditingValue(text: selectedZone),
         optionsBuilder: (input) => matches(widget.zoneStates.keys, input.text),
-        onSelected: changeZone,
+        onSelected: (zone) {
+          changeZone(zone);
+          FocusManager.instance.primaryFocus?.unfocus();
+        },
         fieldViewBuilder:
             (context, controller, focusNode, submit) => TextFormField(
               controller: controller,
               focusNode: focusNode,
+              onTapOutside: (_) => focusNode.unfocus(),
               decoration: InputDecoration(
                 labelText: 'Zone',
                 hintText: 'Search zone',
@@ -157,7 +161,10 @@ class _IndiaLocationFieldsState extends State<IndiaLocationFields> {
                   (catalog) => suggestions(catalog, input.text),
                 );
               },
-              onSelected: selectCity,
+              onSelected: (city) {
+                selectCity(city);
+                FocusManager.instance.primaryFocus?.unfocus();
+              },
               optionsViewBuilder:
                   (context, select, options) => Align(
                     alignment: Alignment.topLeft,
@@ -195,6 +202,7 @@ class _IndiaLocationFieldsState extends State<IndiaLocationFields> {
                   (context, controller, focusNode, submit) => TextFormField(
                     controller: controller,
                     focusNode: focusNode,
+                    onTapOutside: (_) => focusNode.unfocus(),
                     enabled: widget.zoneStates.containsKey(selectedZone),
                     maxLength: 120,
                     decoration: InputDecoration(

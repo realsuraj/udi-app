@@ -140,10 +140,15 @@ class ApiClient {
     return AuthTokens.fromJson(response.data!);
   }
 
+  static bool get mobileTracker =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
   Future<Map<String, dynamic>> tracker(String tracker, int year) async {
     final response = await _dio.get<Map<String, dynamic>>(
       '/admin/trackers/$tracker',
-      queryParameters: {'year': year},
+      queryParameters: {'year': year, if (mobileTracker) 'mobile': true},
     );
     return response.data!;
   }
@@ -163,6 +168,7 @@ class ApiClient {
   ) async {
     await _dio.post(
       '/admin/trackers/$tracker',
+      queryParameters: {if (mobileTracker) 'mobile': true},
       data: FormData.fromMap({
         'activity': MultipartFile.fromString(
           jsonEncode(activity),
@@ -177,13 +183,17 @@ class ApiClient {
   Future<void> deleteTracker(String tracker, int serial, int revision) async {
     await _dio.delete(
       '/admin/trackers/$tracker/$serial',
-      queryParameters: {'revision': revision},
+      queryParameters: {
+        'revision': revision,
+        if (mobileTracker) 'mobile': true,
+      },
     );
   }
 
   Future<Uint8List> trackerPhoto(String tracker, int serial) async {
     final response = await _dio.get<List<int>>(
       '/admin/trackers/$tracker/$serial/photo',
+      queryParameters: {if (mobileTracker) 'mobile': true},
       options: Options(responseType: ResponseType.bytes),
     );
     return Uint8List.fromList(response.data!);

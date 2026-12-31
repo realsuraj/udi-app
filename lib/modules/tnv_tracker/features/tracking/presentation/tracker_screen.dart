@@ -104,6 +104,10 @@ Future<bool> _confirmDeleteActivity(
   }
 }
 
+bool _personalTracker(String role) =>
+    ApiClient.mobileTracker &&
+    const {'ASM', 'BRAND_MANAGER', 'HO'}.contains(role);
+
 class TrackerScreen extends StatefulWidget {
   const TrackerScreen({super.key, this.onCheckForUpdates});
 
@@ -139,6 +143,22 @@ class _TrackerScreenState extends State<TrackerScreen> {
 
   bool get travel => tracker == 'travel';
   bool get allYear => travel ? travelFullYear : visibilityFullYear;
+  bool get personal => _personalTracker(role);
+
+  Map<String, dynamic> scoped(Map<String, dynamic> result) {
+    if (!personal) return result;
+    return {
+      ...result,
+      'rows':
+          (result['rows'] as List? ?? [])
+              .where((row) => accountId.isNotEmpty && row['asmId'] == accountId)
+              .toList(),
+      'people': [
+        {'id': accountId, 'name': loginName},
+      ],
+    };
+  }
+
   bool get isAsm => role == 'ASM';
   bool get canSeeStoreAndVisitTabs => const {
     'PROMOTER_MANAGER',
@@ -150,7 +170,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
     'SUPER_ADMIN',
   }.contains(role);
   bool get canEditTravel =>
-      isAsm || const {'HO', 'ADMIN', 'SUPER_ADMIN'}.contains(role);
+      personal || isAsm || const {'HO', 'ADMIN', 'SUPER_ADMIN'}.contains(role);
   bool get canEditVisibility => canEditTravel || role == 'BRAND_MANAGER';
   bool get canEditCurrentTracker => travel ? canEditTravel : canEditVisibility;
   bool canEditRow(Map<String, dynamic> row, String target) {
@@ -219,8 +239,8 @@ class _TrackerScreenState extends State<TrackerScreen> {
       ]);
       if (mounted && id == homeRequest)
         setState(() {
-          homeTravel = results[0];
-          homeVisibility = results[1];
+          homeTravel = scoped(results[0]);
+          homeVisibility = scoped(results[1]);
           homeLoading = false;
         });
     } catch (_) {
@@ -243,7 +263,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
         tracker,
         month.year,
       );
-      if (mounted && id == request) setState(() => data = result);
+      if (mounted && id == request) setState(() => data = scoped(result));
     } catch (e) {
       if (mounted && id == request) setState(() => error = e);
     }
@@ -460,7 +480,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
                               (value) => update(() => nextStatus = value ?? ''),
                         ),
                         const SizedBox(height: 12),
-                        if (!isAsm) ...[
+                        if (!personal && !isAsm) ...[
                           field(
                             'ASMs',
                             'asmName',
@@ -876,7 +896,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
                   runSpacing: 8,
                   children: [
                     _detail(Icons.location_on_outlined, '${row['city']}'),
-                    if (!isAsm)
+                    if (!personal && !isAsm)
                       _detail(Icons.person_outline, '${row['asmName']}'),
                     if (row['hasPhoto'] != true)
                       _detail(Icons.photo_camera_outlined, 'No photo'),
@@ -2004,8 +2024,18 @@ class _ActivityDialogState extends State<_ActivityDialog> {
   late Map<String, dynamic> masters;
 
   bool get travel => widget.tracker == 'travel';
+  bool get personal => _personalTracker(widget.role);
+  bool endChosen = false;
+
+  String defaultEnd(DateTime start) {
+    final end = DateTime(start.year, start.month, start.day + 6);
+    return end.year > 9999
+        ? '9999-12-31'
+        : DateFormat('yyyy-MM-dd').format(end);
+  }
+
   bool get canEnterName =>
-      const {'HO', 'ADMIN', 'SUPER_ADMIN'}.contains(widget.role);
+      !personal && const {'HO', 'ADMIN', 'SUPER_ADMIN'}.contains(widget.role);
   int get displayMonths {
     final from = DateTime.parse(draft['start']);
     final to = DateTime.parse(draft['end']);
@@ -2032,7 +2062,7 @@ class _ActivityDialogState extends State<_ActivityDialog> {
               ).format(DateTime(selected.year, selected.month)),
       'end':
           travel
-              ? today
+              ? (personal ? defaultEnd(selected) : today)
               : DateFormat(
                 'yyyy-MM-dd',
               ).format(DateTime(selected.year, selected.month + 1, 0)),
@@ -2220,7 +2250,11 @@ class _ActivityDialogState extends State<_ActivityDialog> {
           return;
         }
         draft[key] = DateFormat('yyyy-MM-dd').format(result);
-        if (key == 'start' && draft['end'].compareTo(draft['start']) < 0) {
+        if (key == 'end') endChosen = true;
+        if (key == 'start' && personal && widget.row == null && !endChosen) {
+          draft['end'] = defaultEnd(result);
+        } else if (key == 'start' &&
+            draft['end'].compareTo(draft['start']) < 0) {
           draft['end'] = draft['start'];
         }
       });
@@ -2377,7 +2411,7 @@ class _ActivityDialogState extends State<_ActivityDialog> {
                   ),
                   const SizedBox(height: 4),
                 ],
-                if (widget.role != 'ASM')
+                if (!personal && widget.role != 'ASM')
                   choice(
                     'asmId',
                     'Name',
@@ -2405,7 +2439,7 @@ class _ActivityDialogState extends State<_ActivityDialog> {
                   ),
                 if (canEnterName && draft['asmId'] == '')
                   field('asmName', 'Name', maxLength: 160),
-                if (widget.role == 'ASM')
+                if (!personal && widget.role == 'ASM')
                   Text(
                     'Assigned to ${draft['asmName'] ?? 'you'}',
                     style: const TextStyle(
@@ -2462,85 +2496,87 @@ class _ActivityDialogState extends State<_ActivityDialog> {
                     'FSU',
                   ], 80),
                 ],
-                const SizedBox(height: 12),
-                const Text(
-                  'Schedule & status',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 2),
-                if (travel) ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: dateField('start', 'Start', 'd MMM yyyy'),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(child: dateField('end', 'End', 'd MMM yyyy')),
-                    ],
+                if (travel || !personal) ...[
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Schedule & status',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
                   ),
-                ] else ...[
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: dateField('start', 'Start month', 'MMM yyyy'),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: DropdownButtonFormField<int>(
-                          key: ValueKey(displayMonths),
-                          initialValue: displayMonths,
-                          isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Duration',
-                            isDense: true,
-                            contentPadding: EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 10,
-                            ),
-                          ),
-                          items:
-                              ({
-                                      ...List.generate(
-                                        36,
-                                        (index) => index + 1,
-                                      ),
-                                      displayMonths,
-                                    }.toList()
-                                    ..sort())
-                                  .map(
-                                    (months) => DropdownMenuItem(
-                                      value: months,
-                                      child: Text(
-                                        '$months ${months == 1 ? 'month' : 'months'}',
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  )
-                                  .toList(),
-                          onChanged: (months) {
-                            if (months != null)
-                              setState(
-                                () => setDisplayPeriod(
-                                  DateTime.parse(draft['start']),
-                                  months,
-                                ),
-                              );
-                          },
+                  const SizedBox(height: 2),
+                  if (travel) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: dateField('start', 'Start', 'd MMM yyyy'),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 16),
+                        Expanded(child: dateField('end', 'End', 'd MMM yyyy')),
+                      ],
+                    ),
+                  ] else ...[
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: dateField('start', 'Start month', 'MMM yyyy'),
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: DropdownButtonFormField<int>(
+                            key: ValueKey(displayMonths),
+                            initialValue: displayMonths,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Duration',
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 10,
+                              ),
+                            ),
+                            items:
+                                ({
+                                        ...List.generate(
+                                          36,
+                                          (index) => index + 1,
+                                        ),
+                                        displayMonths,
+                                      }.toList()
+                                      ..sort())
+                                    .map(
+                                      (months) => DropdownMenuItem(
+                                        value: months,
+                                        child: Text(
+                                          '$months ${months == 1 ? 'month' : 'months'}',
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    )
+                                    .toList(),
+                            onChanged: (months) {
+                              if (months != null)
+                                setState(
+                                  () => setDisplayPeriod(
+                                    DateTime.parse(draft['start']),
+                                    months,
+                                  ),
+                                );
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  choice(
+                    'status',
+                    'Status',
+                    options(
+                      travel
+                          ? ['Planned', 'Completed', 'Cancelled']
+                          : ['Planned', 'Live', 'Completed', 'Not executed'],
+                    ),
                   ),
                 ],
-                choice(
-                  'status',
-                  'Status',
-                  options(
-                    travel
-                        ? ['Planned', 'Completed', 'Cancelled']
-                        : ['Planned', 'Live', 'Completed', 'Not executed'],
-                  ),
-                ),
                 if (!travel) ...[
                   ExpansionTile(
                     tilePadding: EdgeInsets.zero,
