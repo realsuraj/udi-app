@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../core/network/api_client.dart';
+import '../modules/tnv_tracker/features/tracking/data/tracker_cache.dart';
 import '../core/security/token_store.dart';
 import '../modules/pick_and_mix/features/attendance/data/attendance_tracking_service.dart';
 import '../modules/pick_and_mix/features/inventory/data/inventory_sync.dart';
@@ -34,6 +35,8 @@ void bootstrap() {
     MultiRepositoryProvider(
       providers: [
         RepositoryProvider<TokenStore>.value(value: dependencies.tokenStore),
+        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+          RepositoryProvider<TrackerDatabase>(create: (_) => TrackerDatabase()),
         RepositoryProvider<ApiClient>.value(value: dependencies.apiClient),
         if (!kIsWeb)
           RepositoryProvider<SalesOrders>.value(

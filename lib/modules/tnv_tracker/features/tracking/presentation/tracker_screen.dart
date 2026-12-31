@@ -1,6 +1,10 @@
 // ignore_for_file: deprecated_member_use
 
+import 'dart:async';
 import 'dart:typed_data';
+import 'package:connectivity_plus/connectivity_plus.dart';
+import '../data/tracker_cache.dart';
+import '../data/tracker_data.dart';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -44,6 +48,7 @@ String _dateRange(Map<String, dynamic> row) {
 }
 
 String _activityError(Object error, String fallback) {
+  if (error is StateError) return error.message;
   if (error is DioException) {
     final body = error.response?.data;
     if (body is Map) {
@@ -60,7 +65,7 @@ String _activityError(Object error, String fallback) {
 
 Future<bool> _confirmDeleteActivity(
   BuildContext context,
-  ApiClient api,
+  TrackerData api,
   String tracker,
   Map<String, dynamic> row,
 ) async {
@@ -85,11 +90,7 @@ Future<bool> _confirmDeleteActivity(
   );
   if (confirmed != true || !context.mounted) return false;
   try {
-    await api.deleteTracker(
-      tracker,
-      (row['serial'] as num).toInt(),
-      (row['revision'] as num).toInt(),
-    );
+    await api.deleteTracker(tracker, row);
     return true;
   } catch (error) {
     if (context.mounted)
@@ -118,6 +119,153 @@ class TrackerScreen extends StatefulWidget {
 }
 
 class _TrackerScreenState extends State<TrackerScreen> {
+  late TrackerData repository;
+  Timer? retryTimer;
+  StreamSubscription<List<ConnectivityResult>>? network;
+  AppLifecycleListener? lifecycle;
+  bool syncing = false;
+  bool syncAgain = false;
+  bool refreshFailed = false;
+  int pending = 0;
+  int rejected = 0;
+
+  Future<void> reloadLocal() async {
+    if (!mounted) return;
+    await Future.wait([load(), loadHome()]);
+    final queue = await repository.cache?.pending();
+    if (mounted && queue != null) {
+      setState(() {
+        pending = queue.length;
+        rejected = queue.where((op) => op['problem'] != null).length;
+      });
+    }
+  }
+
+  Future<void> afterChange() async {
+    await reloadLocal();
+    if (mounted && repository.cache != null) unawaited(retry());
+  }
+
+  Future<void> retry() async {
+    if (!mounted || repository.cache == null) return;
+    if (syncing) {
+      syncAgain = true;
+      return;
+    }
+    setState(() => syncing = true);
+    try {
+      final links = await Connectivity().checkConnectivity();
+      repository.online = links.any((link) => link != ConnectivityResult.none);
+      if (repository.online && mounted) {
+        await repository.sync();
+        if (mounted) {
+          await repository.refresh({DateTime.now().year, month.year});
+        }
+        refreshFailed = false;
+      }
+    } catch (_) {
+      refreshFailed = true;
+    } finally {
+      if (mounted) {
+        await reloadLocal();
+        if (mounted) setState(() => syncing = false);
+        if (syncAgain) {
+          syncAgain = false;
+          unawaited(retry());
+        }
+      }
+    }
+  }
+
+  Future<void> refreshPage() async {
+    if (repository.cache != null) return retry();
+    if (selectedTab == 0) return loadHome();
+    return load();
+  }
+
+  Future<void> showUploads() async {
+    final cache = repository.cache!;
+    final queue = await cache.pending();
+    if (!mounted) return;
+    final discard = await showDialog<String>(
+      context: context,
+      builder:
+          (context) => AlertDialog(
+            title: Text(!repository.online ? 'Offline' : 'Tracker sync'),
+            scrollable: true,
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (queue.isEmpty)
+                  Text(
+                    refreshFailed
+                        ? 'Could not refresh. Please retry.'
+                        : 'No changes waiting to upload.',
+                  ),
+                for (final op in queue)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      '${op['removing'] == 1 ? 'Delete • ' : ''}${cache.decode(op)['store'] ?? cache.decode(op)['purpose']}',
+                    ),
+                    subtitle: Text(
+                      op['problem']?.toString() ??
+                          'Saved on this device • Waiting to upload',
+                    ),
+                    trailing:
+                        op['problem'] == null
+                            ? null
+                            : IconButton(
+                              tooltip: 'Discard local change',
+                              icon: const Icon(Icons.undo),
+                              onPressed:
+                                  () => Navigator.pop(context, op['operation']),
+                            ),
+                  ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Close'),
+              ),
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(context);
+                  unawaited(retry());
+                },
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+    );
+    if (discard == null || !mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder:
+          (context) => AlertDialog(
+            title: const Text('Discard this local change?'),
+            content: const Text(
+              'Any unsynced edits and photo for this record will be lost.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Discard'),
+              ),
+            ],
+          ),
+    );
+    if (confirmed == true) {
+      await cache.discard(discard);
+      await afterChange();
+    }
+  }
+
   final search = TextEditingController();
   String tracker = 'visibility';
   DateTime month = DateTime(DateTime.now().year, DateTime.now().month);
@@ -197,12 +345,17 @@ class _TrackerScreenState extends State<TrackerScreen> {
 
   @override
   void dispose() {
+    retryTimer?.cancel();
+    network?.cancel();
+    lifecycle?.dispose();
     search.dispose();
     super.dispose();
   }
 
   Future<void> initialize() async {
     final tokens = context.read<TokenStore>();
+    final api = context.read<ApiClient>();
+    final database = context.read<TrackerDatabase?>();
     final current = await tokens.role();
     final name = await tokens.lastLoginName();
     final owner = await tokens.userId();
@@ -210,7 +363,23 @@ class _TrackerScreenState extends State<TrackerScreen> {
         owner == null
             ? <String, dynamic>{}
             : await tokens.trackerPreferences(owner);
+    TrackerCache? cache;
+    if (database != null && owner != null && _personalTracker(current)) {
+      try {
+        cache = TrackerCache(await database.database, owner);
+      } catch (_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Device storage unavailable. Only online saves are available.',
+            ),
+          ),
+        );
+      }
+    }
     if (!mounted) return;
+    repository = TrackerData(api, cache);
     setState(() {
       role = current;
       loginName = name ?? '';
@@ -221,7 +390,20 @@ class _TrackerScreenState extends State<TrackerScreen> {
       defaultCity = preferences['city']?.toString() ?? '';
       if (!canSeeStoreAndVisitTabs) selectedTab = 2;
     });
-    await Future.wait([load(), loadHome()]);
+    if (cache == null || await cache.read('travel', month.year) != null) {
+      await reloadLocal();
+    }
+    if (!mounted || cache == null) return;
+    network = Connectivity().onConnectivityChanged.listen(
+      (_) => unawaited(retry()),
+    );
+    lifecycle = AppLifecycleListener(onResume: () => unawaited(retry()));
+    retryTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+          (pending > rejected || refreshFailed || !repository.online))
+        unawaited(retry());
+    });
+    await retry();
   }
 
   Future<void> loadHome() async {
@@ -230,7 +412,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
       homeLoading = true;
       homeError = false;
     });
-    final api = context.read<ApiClient>();
+    final api = repository;
     final year = DateTime.now().year;
     try {
       final results = await Future.wait([
@@ -259,10 +441,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
       error = null;
     });
     try {
-      final result = await context.read<ApiClient>().tracker(
-        tracker,
-        month.year,
-      );
+      final result = await repository.tracker(tracker, month.year);
       if (mounted && id == request) setState(() => data = scoped(result));
     } catch (e) {
       if (mounted && id == request) setState(() => error = e);
@@ -305,7 +484,10 @@ class _TrackerScreenState extends State<TrackerScreen> {
       month = next;
       if (reload) brand = city = asm = status = '';
     });
-    if (reload) load();
+    if (reload) {
+      load();
+      if (repository.cache != null) unawaited(retry());
+    }
   }
 
   Future<void> pickMonth() async {
@@ -545,7 +727,10 @@ class _TrackerScreenState extends State<TrackerScreen> {
           visibilityFullYear = nextFullYear;
         }
       });
-      if (reload) load();
+      if (reload) {
+        load();
+        if (repository.cache != null) unawaited(retry());
+      }
     }
   }
 
@@ -596,7 +781,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
       MaterialPageRoute(
         builder:
             (_) => _ActivityDialog(
-              api: context.read<ApiClient>(),
+              api: repository,
               tracker: selectedTracker,
               role: role,
               data: selectedData,
@@ -608,15 +793,15 @@ class _TrackerScreenState extends State<TrackerScreen> {
             ),
       ),
     );
-    if (result == true && mounted) await Future.wait([load(), loadHome()]);
+    if (result == true && mounted) await afterChange();
   }
 
   Future<void> deleteActivity(Map<String, dynamic> row) async {
     final target = tracker;
-    final api = context.read<ApiClient>();
+    final api = repository;
     if (!canDeleteRow(row)) return;
     final deleted = await _confirmDeleteActivity(context, api, target, row);
-    if (deleted && mounted) await Future.wait([load(), loadHome()]);
+    if (deleted && mounted) await afterChange();
   }
 
   Widget periodControl() => TrackerPanel(
@@ -810,9 +995,10 @@ class _TrackerScreenState extends State<TrackerScreen> {
                   if (!travel && row['hasPhoto'] == true)
                     _DisplayPhoto(
                       key: ValueKey(
-                        'display-photo-${row['serial']}-${row['revision']}',
+                        'display-photo-${row['serial']}-${row['revision']}-${row['pending']}',
                       ),
-                      serial: (row['serial'] as num).toInt(),
+                      row: row,
+                      api: repository,
                       title: '${row['store'] ?? 'Display'}',
                     )
                   else
@@ -843,6 +1029,15 @@ class _TrackerScreenState extends State<TrackerScreen> {
                             color: _ink,
                           ),
                         ),
+                        if (row['pending'] != null)
+                          Text(
+                            row['problem'] ?? 'Saved on device • Pending sync',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color:
+                                  row['problem'] == null ? _muted : Colors.red,
+                            ),
+                          ),
                         const SizedBox(height: 3),
                         Text(
                           travel
@@ -1266,7 +1461,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
   }
 
   Widget homePage() => RefreshIndicator(
-    onRefresh: loadHome,
+    onRefresh: refreshPage,
     child: ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: loackerPagePadding,
@@ -1285,14 +1480,34 @@ class _TrackerScreenState extends State<TrackerScreen> {
           ),
         ),
         const SizedBox(height: 14),
-        if (homeLoading && homeTravel == null) const LinearProgressIndicator(),
+        if ((homeLoading || syncing) && homeTravel == null)
+          const LinearProgressIndicator(),
+        if (repository.cache != null &&
+            (pending > 0 || !repository.online || refreshFailed))
+          TextButton.icon(
+            onPressed: showUploads,
+            icon: Icon(
+              rejected > 0 ? Icons.sync_problem : Icons.cloud_upload_outlined,
+            ),
+            label: Text(
+              rejected > 0
+                  ? '$rejected changes need review'
+                  : pending > 0
+                  ? 'Saved on device • $pending pending'
+                  : !repository.online
+                  ? 'Offline • Showing saved records'
+                  : 'Could not sync • Retry',
+            ),
+          ),
         if (homeError)
           TextButton.icon(
-            onPressed: loadHome,
+            onPressed: refreshPage,
             icon: const Icon(Icons.refresh),
             label: Text(
               homeTravel == null
-                  ? 'Could not load summary. Retry'
+                  ? repository.cache != null
+                      ? 'Connect to download tracker data. Retry'
+                      : 'Could not load summary. Retry'
                   : 'Could not refresh. Retry',
             ),
           ),
@@ -1736,6 +1951,31 @@ class _TrackerScreenState extends State<TrackerScreen> {
         ),
         title: const TnvTrackerLogo(width: 165),
         actions: [
+          if (role.isNotEmpty && repository.cache != null)
+            IconButton(
+              tooltip:
+                  rejected > 0
+                      ? 'Review unsynced changes'
+                      : pending > 0
+                      ? 'Pending uploads'
+                      : 'Tracker sync',
+              onPressed: showUploads,
+              icon: Badge(
+                isLabelVisible: pending > 0,
+                label: Text('$pending'),
+                child: Icon(
+                  rejected > 0
+                      ? Icons.sync_problem
+                      : syncing
+                      ? Icons.sync
+                      : !repository.online || refreshFailed
+                      ? Icons.cloud_off_outlined
+                      : pending > 0
+                      ? Icons.cloud_upload_outlined
+                      : Icons.cloud_done_outlined,
+                ),
+              ),
+            ),
           if (selectedTab == 0)
             IconButton(
               tooltip: 'Notifications',
@@ -1753,7 +1993,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
           if (selectedTab == 1 || selectedTab == 2)
             IconButton(
               tooltip: 'Refresh',
-              onPressed: role.isEmpty ? null : load,
+              onPressed: role.isEmpty ? null : refreshPage,
               icon: const Icon(Icons.refresh_rounded),
             ),
         ],
@@ -1775,7 +2015,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
                             : selectedTab == 3
                             ? settingsPage()
                             : RefreshIndicator(
-                              onRefresh: load,
+                              onRefresh: refreshPage,
                               child: CustomScrollView(
                                 key: PageStorageKey(tracker),
                                 physics: const AlwaysScrollableScrollPhysics(),
@@ -1806,11 +2046,14 @@ class _TrackerScreenState extends State<TrackerScreen> {
                                                   color: _muted,
                                                 ),
                                                 const SizedBox(height: 8),
-                                                const Text(
-                                                  'Could not load activities.',
+                                                Text(
+                                                  _activityError(
+                                                    error!,
+                                                    'Could not load activities.',
+                                                  ),
                                                 ),
                                                 TextButton(
-                                                  onPressed: load,
+                                                  onPressed: refreshPage,
                                                   child: const Text(
                                                     'Try again',
                                                   ),
@@ -1885,9 +2128,15 @@ class _TrackerScreenState extends State<TrackerScreen> {
 }
 
 class _DisplayPhoto extends StatefulWidget {
-  const _DisplayPhoto({super.key, required this.serial, required this.title});
+  const _DisplayPhoto({
+    super.key,
+    required this.row,
+    required this.api,
+    required this.title,
+  });
 
-  final int serial;
+  final Activity row;
+  final TrackerData api;
   final String title;
 
   @override
@@ -1903,8 +2152,7 @@ class _DisplayPhotoState extends State<_DisplayPhoto> {
     image = fetch();
   }
 
-  Future<Uint8List> fetch() =>
-      context.read<ApiClient>().trackerPhoto('visibility', widget.serial);
+  Future<Uint8List> fetch() => widget.api.trackerPhoto(widget.row);
 
   void showPhoto(Uint8List bytes) {
     showDialog<void>(
@@ -2002,7 +2250,7 @@ class _ActivityDialog extends StatefulWidget {
     required this.defaultCity,
     required this.canDelete,
   });
-  final ApiClient api;
+  final TrackerData api;
   final String tracker, role;
   final Map<String, dynamic> data;
   final Map<String, dynamic>? row;
@@ -2082,10 +2330,7 @@ class _ActivityDialogState extends State<_ActivityDialog> {
     if (canEnterName && draft['asmId'] == null && draft['asmName'] != null)
       draft['asmId'] = '';
     if (widget.row?['hasPhoto'] == true) {
-      existingPhoto = widget.api.trackerPhoto(
-        widget.tracker,
-        widget.row!['serial'] as int,
-      );
+      existingPhoto = widget.api.trackerPhoto(widget.row!);
     }
   }
 

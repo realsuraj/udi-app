@@ -55,14 +55,15 @@ class ApiClient {
           return;
         }
         final token = await _tokens.accessToken();
-        final expectedOwner = options.extra['inventoryOwner'];
+        final expectedOwner =
+            options.extra['inventoryOwner'] ?? options.extra['trackerOwner'];
         if (expectedOwner != null &&
             TokenStore.userIdFromAccessToken(token) != expectedOwner) {
           handler.reject(
             DioException(
               requestOptions: options,
               type: DioExceptionType.cancel,
-              message: 'The inventory account changed.',
+              message: 'The active account changed.',
             ),
           );
           return;
@@ -153,10 +154,15 @@ class ApiClient {
       defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS;
 
-  Future<Map<String, dynamic>> tracker(String tracker, int year) async {
+  Future<Map<String, dynamic>> tracker(
+    String tracker,
+    int year, {
+    String? owner,
+  }) async {
     final response = await _dio.get<Map<String, dynamic>>(
       '/admin/trackers/$tracker',
       queryParameters: {'year': year, if (mobileTracker) 'mobile': true},
+      options: Options(extra: {'trackerOwner': owner}),
     );
     return response.data!;
   }
@@ -169,14 +175,20 @@ class ApiClient {
     return response.data!;
   }
 
-  Future<void> saveTracker(
+  Future<int> saveTracker(
     String tracker,
     Map<String, dynamic> activity,
-    Uint8List? photo,
-  ) async {
-    await _dio.post(
+    Uint8List? photo, {
+    String? owner,
+    String? operationId,
+  }) async {
+    final response = await _dio.post<Map<String, dynamic>>(
       '/admin/trackers/$tracker',
-      queryParameters: {if (mobileTracker) 'mobile': true},
+      queryParameters: {
+        if (mobileTracker) 'mobile': true,
+        if (operationId != null) 'operationId': operationId,
+      },
+      options: Options(extra: {'trackerOwner': owner}),
       data: FormData.fromMap({
         'activity': MultipartFile.fromString(
           jsonEncode(activity),
@@ -186,23 +198,39 @@ class ApiClient {
           'photo': MultipartFile.fromBytes(photo, filename: 'display.jpg'),
       }),
     );
+    return response.data!['serial'] as int;
   }
 
-  Future<void> deleteTracker(String tracker, int serial, int revision) async {
+  Future<void> deleteTracker(
+    String tracker,
+    int serial,
+    int revision, {
+    String? owner,
+    String? operationId,
+  }) async {
     await _dio.delete(
       '/admin/trackers/$tracker/$serial',
+      options: Options(extra: {'trackerOwner': owner}),
       queryParameters: {
+        if (operationId != null) 'operationId': operationId,
         'revision': revision,
         if (mobileTracker) 'mobile': true,
       },
     );
   }
 
-  Future<Uint8List> trackerPhoto(String tracker, int serial) async {
+  Future<Uint8List> trackerPhoto(
+    String tracker,
+    int serial, {
+    String? owner,
+  }) async {
     final response = await _dio.get<List<int>>(
       '/admin/trackers/$tracker/$serial/photo',
       queryParameters: {if (mobileTracker) 'mobile': true},
-      options: Options(responseType: ResponseType.bytes),
+      options: Options(
+        responseType: ResponseType.bytes,
+        extra: {'trackerOwner': owner},
+      ),
     );
     return Uint8List.fromList(response.data!);
   }
