@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter/services.dart';
 
+import 'package:promoter_kiosk/core/network/api_client.dart';
 import 'package:promoter_kiosk/shared/widgets/kiosk_icon.dart';
 import 'package:promoter_kiosk/shared/widgets/loacker_brand.dart';
 import 'bloc/auth_cubit.dart';
 import 'offline_access_dialog.dart';
+import 'tnv_account_dialog.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -225,11 +227,44 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       ],
                     )
-                    : null,
+                    : Center(
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: loackerRed,
+                        ),
+                        onPressed: loading ? null : _requestAccount,
+                        icon: const Icon(
+                          Icons.person_add_alt_1_outlined,
+                          size: 18,
+                        ),
+                        label: const Text('Request account'),
+                      ),
+                    ),
           ),
       ],
     ),
   );
+
+  Future<void> _requestAccount() async {
+    final api = context.read<ApiClient>();
+    final result = await showDialog<({String login, bool approved})>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => TnvAccountDialog(submit: api.requestTnvAccount),
+    );
+    if (!mounted || result == null) return;
+    _login.text = result.login;
+    _password.clear();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result.approved
+              ? 'Account approved. You can log in now.'
+              : 'Request submitted. You can log in after admin approval.',
+        ),
+      ),
+    );
+  }
 
   InputDecoration _inputDecoration({
     required String hint,

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:promoter_kiosk/core/network/api_client.dart';
 import 'package:promoter_kiosk/core/security/token_store.dart';
 import 'package:promoter_kiosk/shared/widgets/loacker_brand.dart';
 import 'package:promoter_kiosk/shared/features/authentication/domain/repositories/auth_repository.dart';
@@ -16,6 +17,16 @@ import 'package:promoter_kiosk/shared/features/authentication/presentation/login
 
 class _TokenStore extends TokenStore {
   _TokenStore() : super(const FlutterSecureStorage());
+}
+
+class _RegistrationApi extends ApiClient {
+  _RegistrationApi() : super(_TokenStore());
+  Map<String, String>? submitted;
+  @override
+  Future<bool> requestTnvAccount(Map<String, String> details) async {
+    submitted = details;
+    return false;
+  }
 }
 
 class _AuthRepository implements AuthRepository {
@@ -53,6 +64,7 @@ Future<_AuthRepository> _openLogin(
   WidgetTester tester,
   Size size, {
   double textScale = 1,
+  ApiClient? api,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -76,7 +88,13 @@ Future<_AuthRepository> _openLogin(
                 ),
                 child: child!,
               ),
-          home: const LoginScreen(),
+          home:
+              api == null
+                  ? const LoginScreen()
+                  : RepositoryProvider<ApiClient>.value(
+                    value: api,
+                    child: const LoginScreen(),
+                  ),
         ),
       ),
     ),
@@ -183,18 +201,59 @@ void main() {
       find.byWidgetPredicate(
         (widget) =>
             widget is Image &&
-            widget.image ==
-                const AssetImage(TnvTrackerLogo.asset),
+            widget.image == const AssetImage(TnvTrackerLogo.asset),
       ),
       findsOneWidget,
     );
     expect(kioskLogo, findsNothing);
     expect(find.text('Offline Access'), findsNothing);
+    expect(find.text('Request account'), findsOneWidget);
     await tester.enterText(find.byType(TextField).first, 'store-user');
     await tester.enterText(find.byType(TextField).last, 'secret-password');
     await tester.tap(find.widgetWithText(FilledButton, 'Login'));
     await tester.pumpAndSettle();
     expect(repository.submittedRole, 'EMPLOYEE');
+  });
+
+  testWidgets('TNV registration checks passwords and submits a field role', (
+    tester,
+  ) async {
+    final api = _RegistrationApi();
+    await _openLogin(tester, const Size(360, 640), api: api);
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('TNV Tracker').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Request account'));
+    await tester.tap(find.text('Request account'));
+    await tester.pumpAndSettle();
+    final inputs = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextFormField),
+    );
+    await tester.enterText(inputs.at(0), 'Test User');
+    await tester.enterText(inputs.at(1), 'test.user');
+    await tester.tap(find.byType(DropdownButtonFormField<String>).last);
+    await tester.pumpAndSettle();
+    expect(find.text('HO'), findsWidgets);
+    expect(find.text('Brand Manager'), findsWidgets);
+    expect(find.text('Admin'), findsNothing);
+    await tester.tap(find.text('Area Sales Manager (ASM)').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(inputs.at(2), 'test-password');
+    await tester.enterText(inputs.at(3), 'different');
+    await tester.tap(find.text('Submit for approval'));
+    await tester.pumpAndSettle();
+    expect(find.text('Passwords do not match'), findsOneWidget);
+    expect(api.submitted, isNull);
+    await tester.enterText(inputs.at(3), 'test-password');
+    await tester.tap(find.text('Submit for approval'));
+    await tester.pumpAndSettle();
+    expect(api.submitted?['role'], 'ASM');
+    expect(api.submitted?['login'], 'test.user');
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('test.user'), findsOneWidget);
+    expect(find.textContaining('after admin approval'), findsOneWidget);
   });
 
   testWidgets('password visibility and sign-in still work', (tester) async {

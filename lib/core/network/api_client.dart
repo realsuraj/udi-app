@@ -124,6 +124,14 @@ class ApiClient {
   final Dio _publicDio;
   Future<AuthTokens>? _refreshing;
 
+  Future<bool> requestTnvAccount(Map<String, String> details) async {
+    final response = await _publicDio.post<Map<String, dynamic>>(
+      '/auth/tnv-account-requests',
+      data: details,
+    );
+    return response.data?['status'] == 'APPROVED';
+  }
+
   Future<AuthTokens> login(
     String login,
     String password, {
