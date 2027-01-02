@@ -9,7 +9,8 @@ import '../data/tracker_data.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show SystemUiOverlayStyle;
+import 'package:flutter/services.dart'
+    show FilteringTextInputFormatter, SystemUiOverlayStyle;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
@@ -2303,7 +2304,7 @@ class _ActivityDialogState extends State<_ActivityDialog> {
     masters = Map<String, dynamic>.from(widget.data['masters'] as Map? ?? {});
     draft = {
       'start':
-          travel
+          travel || personal
               ? today
               : DateFormat(
                 'yyyy-MM-dd',
@@ -2311,6 +2312,8 @@ class _ActivityDialogState extends State<_ActivityDialog> {
       'end':
           travel
               ? (personal ? defaultEnd(selected) : today)
+              : personal
+              ? today
               : DateFormat(
                 'yyyy-MM-dd',
               ).format(DateTime(selected.year, selected.month + 1, 0)),
@@ -2490,6 +2493,10 @@ class _ActivityDialogState extends State<_ActivityDialog> {
     );
     if (result != null && mounted) {
       setState(() {
+        if (!travel && personal) {
+          draft['start'] = DateFormat('yyyy-MM-dd').format(result);
+          return;
+        }
         if (!travel) {
           setDisplayPeriod(result, displayMonths);
           return;
@@ -2505,6 +2512,32 @@ class _ActivityDialogState extends State<_ActivityDialog> {
       });
     }
   }
+
+  DateTime displayDate(String key) => DateTime.parse('${draft[key]}T00:00:00Z');
+
+  late final initialDisplayDays =
+      displayDate('end').difference(displayDate('start')).inDays + 1;
+
+  Widget displayDuration() => TextFormField(
+    initialValue: initialDisplayDays.toString(),
+    decoration: const InputDecoration(labelText: 'Duration (days)'),
+    keyboardType: TextInputType.number,
+    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+    validator: (value) {
+      final days = int.tryParse(value ?? '');
+      if (days == null || days < 1) return 'Enter at least 1 day';
+      final maxDays =
+          DateTime.utc(9999, 12, 31).difference(displayDate('start')).inDays +
+          1;
+      return days > maxDays ? 'Maximum $maxDays days' : null;
+    },
+    onSaved: (value) {
+      final end = displayDate(
+        'start',
+      ).add(Duration(days: int.parse(value!) - 1));
+      draft['end'] = DateFormat('yyyy-MM-dd').format(end);
+    },
+  );
 
   void setDisplayPeriod(DateTime start, int months) {
     final first = DateTime(start.year, start.month);
@@ -2538,6 +2571,7 @@ class _ActivityDialogState extends State<_ActivityDialog> {
       setState(() => error = 'Choose a city.');
       return;
     }
+    form.currentState!.save();
     if (draft['end'].compareTo(draft['start']) < 0) {
       setState(() => error = 'End date must be on or after start date.');
       return;
@@ -2741,7 +2775,23 @@ class _ActivityDialogState extends State<_ActivityDialog> {
                     'FSU',
                   ], 80),
                 ],
-                if (travel || !personal) ...[
+                if (!travel && personal) ...[
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Schedule',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                  ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: dateField('start', 'Start date', 'd MMM yyyy'),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(child: displayDuration()),
+                    ],
+                  ),
+                ] else ...[
                   const SizedBox(height: 12),
                   const Text(
                     'Schedule & status',

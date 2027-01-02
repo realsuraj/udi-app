@@ -49,6 +49,8 @@ class _TnvAccountDialogState extends State<TnvAccountDialog> {
       padding: const EdgeInsets.only(bottom: 12),
       child: TextFormField(
         enabled: !busy,
+        keyboardType: key == 'email' ? TextInputType.emailAddress : null,
+        autofillHints: key == 'email' ? const [AutofillHints.email] : null,
         obscureText: hidden,
         autocorrect: false,
         enableSuggestions: !secret,
@@ -94,6 +96,13 @@ class _TnvAccountDialogState extends State<TnvAccountDialog> {
               !RegExp(r'^[A-Za-z0-9][A-Za-z0-9._@-]{0,119}$').hasMatch(text)) {
             return 'Start with a letter or number. Use letters, numbers, dots, _, @ or -.';
           }
+          if (key == 'email' &&
+              (text.length > 254 ||
+                  !RegExp(
+                    r'^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$',
+                  ).hasMatch(text))) {
+            return 'Enter a valid email address';
+          }
           if (key == 'password' &&
               (raw!.length < 12 || utf8.encode(raw).length > 72)) {
             return 'Use at least 12 characters and at most 72 bytes';
@@ -122,6 +131,7 @@ class _TnvAccountDialogState extends State<TnvAccountDialog> {
             children: [
               field('name', 'Full name', Icons.person_outline),
               field('login', 'Username', Icons.alternate_email),
+              field('email', 'Email ID', Icons.email_outlined),
               DropdownButtonFormField<String>(
                 isExpanded: true,
                 decoration: const InputDecoration(
