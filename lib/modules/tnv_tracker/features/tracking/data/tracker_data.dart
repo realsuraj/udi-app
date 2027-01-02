@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:promoter_kiosk/core/network/api_client.dart';
 import 'tracker_cache.dart';
+import 'display_photos.dart';
 
 /// Web keeps the existing direct requests. Only mobile field accounts have a cache.
 class TrackerData {
@@ -45,6 +46,27 @@ class TrackerData {
     }
   }
 
+  Future<List<Activity>> storePhotos(Activity row) async {
+    final serial = row['serial'] as int;
+    final pending = row['pending'];
+    final bytes = pending == null ? null : await cache?.photo(pending);
+    return [
+      if (bytes != null)
+        for (final photo in DisplayPhotos.unpack(bytes)) {'bytes': photo},
+      if (serial > 0 && online)
+        ...await api.storePhotos(serial, owner: cache?.owner),
+    ];
+  }
+
+  Future<Uint8List> storeImage(Activity row, Activity photo) async =>
+      photo['bytes'] as Uint8List? ??
+      await api.trackerPhoto(
+        'visibility',
+        row['serial'],
+        owner: cache?.owner,
+        id: photo['id'],
+      );
+
   Future<Uint8List> trackerPhoto(Activity row) async {
     final local = cache;
     if (local == null) return api.trackerPhoto('visibility', row['serial']);
@@ -52,10 +74,10 @@ class TrackerData {
     final pending = row['pending'];
     if (pending != null) {
       final bytes = await local.photo(pending);
-      if (bytes != null) return bytes;
+      if (bytes != null) return DisplayPhotos.unpack(bytes).first;
     }
     final cached = await local.photo(id);
-    if (cached != null) return cached;
+    if (cached != null) return DisplayPhotos.unpack(cached).first;
     if (!online || row['serial'] < 0) throw StateError('Photo not downloaded');
     final bytes = await api.trackerPhoto(
       'visibility',

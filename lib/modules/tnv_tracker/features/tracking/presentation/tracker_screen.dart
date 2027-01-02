@@ -4,6 +4,8 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../data/tracker_cache.dart';
+import '../data/display_photos.dart';
+import 'package:promoter_kiosk/shared/photos/photo_compression.dart';
 import '../data/tracker_data.dart';
 
 import 'package:dio/dio.dart';
@@ -665,7 +667,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
                         const SizedBox(height: 12),
                         if (!personal && !isAsm) ...[
                           field(
-                            'ASMs',
+                            'Users',
                             'asmName',
                             nextAsm,
                             (v) => update(() => nextAsm = v),
@@ -755,7 +757,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
                 children: [
                   Text('Dates: ${_dateRange(row)}'),
                   Text('Status: ${row['status']}'),
-                  Text('ASM: ${row['asmName']}'),
+                  Text('User: ${row['asmName']}'),
                   Text('City: ${row['city']}'),
                   if (!isTrip) ...[
                     Text('Brand: ${row['brand']}'),
@@ -993,7 +995,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
               const SizedBox(height: 12),
               Row(
                 children: [
-                  if (!travel && row['hasPhoto'] == true)
+                  if (!travel && _currentPhotos(row))
                     _DisplayPhoto(
                       key: ValueKey(
                         'display-photo-${row['serial']}-${row['revision']}-${row['pending']}',
@@ -1094,8 +1096,16 @@ class _TrackerScreenState extends State<TrackerScreen> {
                     _detail(Icons.location_on_outlined, '${row['city']}'),
                     if (!personal && !isAsm)
                       _detail(Icons.person_outline, '${row['asmName']}'),
-                    if (row['hasPhoto'] != true)
-                      _detail(Icons.photo_camera_outlined, 'No photo'),
+                    if (!_currentPhotos(row))
+                      _detail(
+                        Icons.photo_camera_outlined,
+                        'New photos required',
+                      ),
+                    TextButton(
+                      onPressed:
+                          () => _showStorePhotos(context, repository, row),
+                      child: const Text('Photos & history'),
+                    ),
                   ],
                 ),
               ],
@@ -2239,6 +2249,105 @@ class _DisplayPhotoState extends State<_DisplayPhoto> {
   );
 }
 
+bool _currentPhotos(Activity row) {
+  if (row['hasPhoto'] != true) return false;
+  final at = DateTime.tryParse(row['photoUploadedAt']?.toString() ?? '');
+  final days = row['photoExpiryDays'] as int?;
+  return at == null ||
+      days == null ||
+      DateTime.now().isBefore(at.add(Duration(days: days)));
+}
+
+void _showStorePhotos(BuildContext context, TrackerData api, Activity row) {
+  final photos = api.storePhotos(row);
+  showDialog<void>(
+    context: context,
+    builder:
+        (context) => AlertDialog(
+          title: Text('${row['store']} photos'),
+          content: SizedBox(
+            width: 380,
+            height: 420,
+            child: FutureBuilder<List<Activity>>(
+              future: photos,
+              builder: (context, snapshot) {
+                if (snapshot.hasError)
+                  return const Text(
+                    'Could not load photos. Reconnect and try again.',
+                  );
+                final items = snapshot.data;
+                if (items == null)
+                  return const Center(child: CircularProgressIndicator());
+                if (items.isEmpty)
+                  return Text(
+                    api.online
+                        ? 'No photos yet.'
+                        : 'Connect to view photo history.',
+                  );
+                return ListView.builder(
+                  itemCount: items.length,
+                  itemBuilder: (context, i) {
+                    final item = items[i];
+                    final at = DateTime.tryParse(
+                      item['uploadedAt']?.toString() ?? '',
+                    );
+                    final label =
+                        item['bytes'] != null
+                            ? 'Pending upload'
+                            : item['current'] == true
+                            ? 'Current'
+                            : 'Store history';
+                    return Column(
+                      children: [
+                        Text(
+                          [
+                            label,
+                            if (at != null)
+                              DateFormat(
+                                'd MMM yyyy, h:mm a',
+                              ).format(at.toLocal()),
+                          ].join(' - '),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          child: FutureBuilder<Uint8List>(
+                            future: api.storeImage(row, item),
+                            builder:
+                                (context, image) =>
+                                    image.hasData
+                                        ? SizedBox(
+                                          height: 210,
+                                          child: InteractiveViewer(
+                                            child: Image.memory(
+                                              image.data!,
+                                              fit: BoxFit.contain,
+                                            ),
+                                          ),
+                                        )
+                                        : Text(
+                                          image.hasError
+                                              ? 'Photo unavailable'
+                                              : 'Loading photo...',
+                                        ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
+  );
+}
+
 class _ActivityDialog extends StatefulWidget {
   const _ActivityDialog({
     required this.api,
@@ -2266,10 +2375,11 @@ class _ActivityDialog extends StatefulWidget {
 class _ActivityDialogState extends State<_ActivityDialog> {
   final form = GlobalKey<FormState>();
   late final Map<String, dynamic> draft;
-  Uint8List? photo;
+  final photos = <Uint8List>[];
+  bool picking = false;
   bool saving = false;
   String? error;
-  Future<Uint8List>? existingPhoto;
+
   late Map<String, dynamic> masters;
 
   bool get travel => widget.tracker == 'travel';
@@ -2332,9 +2442,6 @@ class _ActivityDialogState extends State<_ActivityDialog> {
     };
     if (canEnterName && draft['asmId'] == null && draft['asmName'] != null)
       draft['asmId'] = '';
-    if (widget.row?['hasPhoto'] == true) {
-      existingPhoto = widget.api.trackerPhoto(widget.row!);
-    }
   }
 
   Widget field(String key, String title, {int? maxLength}) => TextFormField(
@@ -2564,11 +2671,74 @@ class _ActivityDialogState extends State<_ActivityDialog> {
     ),
   );
 
+  bool get canKeepPhotos =>
+      widget.row != null &&
+      _currentPhotos(widget.row!) &&
+      draft['store'] == widget.row!['store'] &&
+      draft['city'] == widget.row!['city'];
+
+  Future<void> choosePhotos() => addPhotos(false);
+
+  Future<void> addPhotos(bool camera) async {
+    setState(() {
+      picking = true;
+      error = null;
+    });
+    try {
+      final picker = ImagePicker();
+      final files =
+          camera
+              ? [
+                await picker.pickImage(
+                  source: ImageSource.camera,
+                  maxWidth: 1600,
+                  maxHeight: 1600,
+                  requestFullMetadata: false,
+                ),
+              ].whereType<XFile>().toList()
+              : await picker.pickMultiImage(
+                maxWidth: 1600,
+                maxHeight: 1600,
+                requestFullMetadata: false,
+              );
+      if (files.length + photos.length > 10)
+        throw StateError('Choose up to 10 photos.');
+      final added = <Uint8List>[];
+      for (final file in files) {
+        if (await file.length() > 10 * 1024 * 1024) {
+          throw StateError('Choose photos up to 10 MB each.');
+        }
+        // Decode one photo at a time to limit memory use on phones.
+        added.add(
+          await PhotoCompression.display.compress(await file.readAsBytes()),
+        );
+      }
+      if (mounted) setState(() => photos.addAll(added));
+    } on FormatException catch (e) {
+      if (mounted) setState(() => error = e.message);
+    } catch (e) {
+      if (mounted)
+        setState(
+          () =>
+              error = _activityError(
+                e,
+                'Could not open photos. Please try again.',
+              ),
+        );
+    } finally {
+      if (mounted) setState(() => picking = false);
+    }
+  }
+
   Future<void> save() async {
     if (saving) return;
     if (!form.currentState!.validate()) return;
     if ((draft['city']?.toString().trim() ?? '').isEmpty) {
       setState(() => error = 'Choose a city.');
+      return;
+    }
+    if (!travel && photos.isEmpty && !canKeepPhotos) {
+      setState(() => error = 'Add at least one new store photo.');
       return;
     }
     form.currentState!.save();
@@ -2583,12 +2753,14 @@ class _ActivityDialogState extends State<_ActivityDialog> {
     try {
       await widget.api.saveTracker(widget.tracker, {
         ...draft,
+        if (photos.isNotEmpty)
+          'photoUploadedAt': DateTime.now().toUtc().toIso8601String(),
         'createOutlet': !travel,
         'zoneLinkedCity':
             widget.row == null ||
             draft['zone'] != widget.row?['zone'] ||
             draft['city'] != widget.row?['city'],
-      }, photo);
+      }, photos.isEmpty ? null : DisplayPhotos.pack(photos));
       if (mounted) Navigator.pop(context, true);
     } catch (exception) {
       if (mounted) {
@@ -2879,76 +3051,76 @@ class _ActivityDialogState extends State<_ActivityDialog> {
                   ),
                 ],
                 if (!travel) ...[
-                  ExpansionTile(
-                    tilePadding: EdgeInsets.zero,
-                    childrenPadding: const EdgeInsets.only(bottom: 8),
-                    leading: const Icon(Icons.photo_camera_outlined),
-                    title: Text(
-                      photo != null || existingPhoto != null
-                          ? 'Display photo'
-                          : 'Add a photo (optional)',
-                      style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Store photos (required)',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  if (widget.row != null)
+                    TextButton.icon(
+                      onPressed:
+                          () => _showStorePhotos(
+                            context,
+                            widget.api,
+                            widget.row!,
+                          ),
+                      icon: const Icon(Icons.history),
+                      label: const Text('Photos & history'),
                     ),
+                  Text(
+                    canKeepPhotos
+                        ? 'New photos will move the current set to history.'
+                        : 'Add at least one photo. Up to 10 photos, 10 MB each.',
+                    style: const TextStyle(color: _muted, fontSize: 12),
+                  ),
+                  Wrap(
+                    spacing: 8,
                     children: [
-                      if (photo != null)
-                        Image.memory(photo!, height: 120, fit: BoxFit.contain)
-                      else if (existingPhoto != null &&
-                          draft['removePhoto'] != true)
-                        FutureBuilder<Uint8List>(
-                          future: existingPhoto,
-                          builder:
-                              (context, snapshot) =>
-                                  snapshot.hasData
-                                      ? Image.memory(
-                                        snapshot.data!,
-                                        height: 120,
-                                      )
-                                      : const Text('Loading display photo'),
-                        ),
-                      if (photo != null ||
-                          (existingPhoto != null &&
-                              draft['removePhoto'] != true))
-                        Text(
-                          draft['store']?.toString() ?? '',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
                       TextButton.icon(
                         onPressed:
-                            saving
-                                ? null
-                                : () async {
-                                  final image = await ImagePicker().pickImage(
-                                    source: ImageSource.gallery,
-                                    maxWidth: 1600,
-                                    imageQuality: 85,
-                                  );
-                                  if (image == null) return;
-                                  final bytes = await image.readAsBytes();
-                                  if (mounted)
-                                    setState(() {
-                                      photo = bytes;
-                                      draft['removePhoto'] = false;
-                                    });
-                                },
-                        icon: const Icon(Icons.photo_library_outlined),
-                        label: const Text('Choose photo'),
+                            saving || picking ? null : () => addPhotos(true),
+                        icon: const Icon(Icons.photo_camera_outlined),
+                        label: const Text('Camera'),
                       ),
-                      if (existingPhoto != null && photo == null)
-                        CheckboxListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          value: draft['removePhoto'] == true,
-                          title: const Text('Remove saved photo'),
-                          onChanged:
-                              saving
-                                  ? null
-                                  : (value) => setState(
-                                    () => draft['removePhoto'] = value == true,
-                                  ),
+                      TextButton.icon(
+                        onPressed:
+                            saving || picking ? null : choosePhotos,
+                        icon: const Icon(Icons.photo_library_outlined),
+                        label: Text(
+                          picking ? 'Preparing photos...' : 'Choose photos',
+                        ),
+                      ),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final image in photos)
+                        Stack(
+                          children: [
+                            Image.memory(
+                              image,
+                              width: 96,
+                              height: 96,
+                              fit: BoxFit.cover,
+                              cacheWidth: 240,
+                            ),
+                            Positioned(
+                              right: 0,
+                              top: 0,
+                              child: IconButton.filled(
+                                tooltip: 'Remove photo',
+                                onPressed:
+                                    saving || picking
+                                        ? null
+                                        : () => setState(
+                                          () => photos.remove(image),
+                                        ),
+                                icon: const Icon(Icons.close, size: 16),
+                              ),
+                            ),
+                          ],
                         ),
                     ],
                   ),
@@ -2973,7 +3145,7 @@ class _ActivityDialogState extends State<_ActivityDialog> {
                 backgroundColor: loackerAccent,
                 minimumSize: const Size.fromHeight(48),
               ),
-              onPressed: saving ? null : save,
+              onPressed: saving || picking ? null : save,
               icon: const Icon(Icons.check),
               label: Text(
                 saving ? 'Saving…' : (travel ? 'Save trip' : 'Save display'),

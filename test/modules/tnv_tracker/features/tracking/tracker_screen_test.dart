@@ -7,6 +7,8 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
+import 'package:image_picker_platform_interface/image_picker_platform_interface.dart';
+import 'package:promoter_kiosk/modules/tnv_tracker/features/tracking/data/display_photos.dart';
 import 'package:promoter_kiosk/core/network/api_client.dart';
 import 'package:promoter_kiosk/core/security/token_store.dart';
 import 'package:promoter_kiosk/modules/tnv_tracker/features/tracking/presentation/tracker_screen.dart';
@@ -30,7 +32,20 @@ class _Tokens extends TokenStore {
   Future<Map<String, dynamic>> trackerPreferences(String owner) async => {};
 }
 
+class _Images extends ImagePickerPlatform {
+  @override
+  Future<List<XFile>> getMultiImageWithOptions({
+    MultiImagePickerOptions options = const MultiImagePickerOptions(),
+  }) async {
+    final pixel = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    );
+    return [XFile.fromData(pixel), XFile.fromData(pixel)];
+  }
+}
+
 class _Api extends ApiClient {
+  Uint8List? uploaded;
   _Api(super.tokens);
   Map<String, dynamic>? saved;
 
@@ -42,6 +57,7 @@ class _Api extends ApiClient {
     String? owner,
     String? operationId,
   }) async {
+    uploaded = photo;
     saved = activity;
     return 3;
   }
@@ -267,7 +283,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('7'), findsOneWidget);
-    expect(find.text('Add a photo (optional)'), findsOneWidget);
+    expect(find.text('Store photos (required)'), findsOneWidget);
     expect(find.text('Outlet name'), findsOneWidget);
     expect(find.text('State / UT'), findsNothing);
     expect(find.text('Zone'), findsOneWidget);
@@ -326,6 +342,27 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save display'));
     await tester.pumpAndSettle();
+    expect(api.saved, isNull);
+    expect(find.text('Add at least one new store photo.'), findsOneWidget);
+    final previous = ImagePickerPlatform.instance;
+    addTearDown(() => ImagePickerPlatform.instance = previous);
+    ImagePickerPlatform.instance = _Images();
+    await tester.ensureVisible(find.text('Choose photos'));
+    await tester.pumpAndSettle();
+    // Await the real compression isolate outside the widget test's fake clock.
+    final choose = tester.widget<TextButton>(
+      find.widgetWithText(TextButton, 'Choose photos'),
+    );
+    await tester.runAsync(choose.onPressed! as Future<void> Function());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save display'));
+    await tester.pumpAndSettle();
+    final uploaded = DisplayPhotos.unpack(api.uploaded!);
+    expect(uploaded, hasLength(2));
+    for (final image in uploaded) {
+      expect(image.take(2), [0xff, 0xd8]);
+      expect(image.length, lessThanOrEqualTo(250 * 1024));
+    }
     expect(api.saved?['channel'], 'Ecom');
     final iso = DateFormat('yyyy-MM-dd');
     expect(api.saved?['start'], iso.format(DateTime(now.year, now.month, 15)));

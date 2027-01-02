@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import '../security/token_store.dart';
+import '../../modules/tnv_tracker/features/tracking/data/display_photos.dart';
 import '../../shared/features/authentication/domain/auth_tokens.dart';
 import '../../modules/pick_and_mix/features/inventory/domain/inventory.dart';
 import '../../modules/pick_and_mix/features/sales/domain/models.dart';
@@ -191,11 +192,23 @@ class ApiClient {
       options: Options(extra: {'trackerOwner': owner}),
       data: FormData.fromMap({
         'activity': MultipartFile.fromString(
-          jsonEncode(activity),
+          jsonEncode(
+            {
+                ...activity,
+                if (activity.containsKey('asmId')) 'userId': activity['asmId'],
+                if (activity.containsKey('asmName'))
+                  'userName': activity['asmName'],
+              }
+              ..remove('asmId')
+              ..remove('asmName'),
+          ),
           contentType: DioMediaType('application', 'json'),
         ),
         if (photo != null)
-          'photo': MultipartFile.fromBytes(photo, filename: 'display.jpg'),
+          'photo': [
+            for (final image in DisplayPhotos.unpack(photo))
+              MultipartFile.fromBytes(image, filename: 'display.jpg'),
+          ],
       }),
     );
     return response.data!['serial'] as int;
@@ -219,14 +232,30 @@ class ApiClient {
     );
   }
 
+  Future<List<Map<String, dynamic>>> storePhotos(
+    int serial, {
+    String? owner,
+  }) async {
+    final response = await _dio.get<List<dynamic>>(
+      '/admin/trackers/visibility/$serial/photos',
+      queryParameters: {if (mobileTracker) 'mobile': true},
+      options: Options(extra: {'trackerOwner': owner}),
+    );
+    return response.data!.cast<Map<String, dynamic>>();
+  }
+
   Future<Uint8List> trackerPhoto(
     String tracker,
     int serial, {
     String? owner,
+    String? id,
   }) async {
     final response = await _dio.get<List<int>>(
       '/admin/trackers/$tracker/$serial/photo',
-      queryParameters: {if (mobileTracker) 'mobile': true},
+      queryParameters: {
+        if (id != null) 'id': id,
+        if (mobileTracker) 'mobile': true,
+      },
       options: Options(
         responseType: ResponseType.bytes,
         extra: {'trackerOwner': owner},
