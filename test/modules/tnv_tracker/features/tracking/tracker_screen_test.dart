@@ -32,6 +32,19 @@ class _Tokens extends TokenStore {
 
 class _Api extends ApiClient {
   _Api(super.tokens);
+  Map<String, dynamic>? saved;
+
+  @override
+  Future<int> saveTracker(
+    String tracker,
+    Map<String, dynamic> activity,
+    Uint8List? photo, {
+    String? owner,
+    String? operationId,
+  }) async {
+    saved = activity;
+    return 3;
+  }
 
   @override
   Future<Map<String, dynamic>> tracker(
@@ -234,6 +247,26 @@ void main() {
     expect(find.text('Save display'), findsOneWidget);
     expect(find.text('Name'), findsNothing);
     expect(find.text('Schedule & status'), findsNothing);
+    expect(find.text('Schedule'), findsOneWidget);
+    final duration = find.widgetWithText(TextFormField, 'Duration (days)');
+    expect(
+      tester.getCenter(duration).dx,
+      greaterThan(tester.getCenter(find.text('Start date')).dx),
+    );
+    await tester.enterText(duration, '7');
+    await tester.tap(find.byIcon(Icons.calendar_today_outlined));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('15').last);
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    final now = DateTime.now();
+    expect(
+      find.text(
+        DateFormat('d MMM yyyy').format(DateTime(now.year, now.month, 15)),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('7'), findsOneWidget);
     expect(find.text('Add a photo (optional)'), findsOneWidget);
     expect(find.text('Outlet name'), findsOneWidget);
     expect(find.text('State / UT'), findsNothing);
@@ -266,6 +299,22 @@ void main() {
     expect(find.text('Mumbai'), findsOneWidget);
     expect(find.text('Maharashtra'), findsNothing);
     expect(tester.testTextInput.isVisible, isFalse);
+    final api = tester.element(duration).read<ApiClient>() as _Api;
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Outlet name'),
+      'Test store',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Visibility type'),
+      'Gondola',
+    );
+    await tester.tap(find.text('Add display'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save display'));
+    await tester.pumpAndSettle();
+    final iso = DateFormat('yyyy-MM-dd');
+    expect(api.saved?['start'], iso.format(DateTime(now.year, now.month, 15)));
+    expect(api.saved?['end'], iso.format(DateTime(now.year, now.month, 21)));
     expect(tester.takeException(), isNull);
   });
 
