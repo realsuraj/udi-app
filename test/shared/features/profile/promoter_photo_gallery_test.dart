@@ -72,18 +72,23 @@ void main() {
     await tester.tap(find.text('Open punch photo'));
     await tester.pumpAndSettle();
     expect(find.text('Attendance photos'), findsOneWidget);
-    expect(find.text('Take selfie'), findsOneWidget);
-    expect(find.text('Take kiosk photo'), findsNothing);
-    await tester.tap(find.text('Skip selfie'));
+    expect(find.text('Open camera'), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Cancel'),
+      ),
+    );
     await tester.pumpAndSettle();
+    expect(find.text('Selfie'), findsOneWidget);
+    expect(find.text('Kiosk photo'), findsOneWidget);
+    expect(find.text('Take photo'), findsNWidgets(2));
     expect(find.text('Gallery'), findsNothing);
     expect(find.byType(TextField), findsNothing);
     expect(find.text('Send report'), findsNothing);
-    expect(find.textContaining('GPS location'), findsOneWidget);
-    expect(find.text('Upload 0 photos'), findsNothing);
-    expect(find.text('Take kiosk photo').hitTestable(), findsOneWidget);
-
-    await tester.tap(find.text('Add photos later'));
+    await tester.drag(find.byType(ListView), const Offset(0, -500));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(find.text('Open punch photo'), findsOneWidget);
   });
@@ -118,7 +123,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Store selfie'));
+    await tester.tap(find.text('Selfie'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Share attendance photo'), findsOneWidget);
     expect(api.previews, containsAllInOrder([true, false]));

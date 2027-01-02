@@ -11,6 +11,7 @@ import 'package:uuid/uuid.dart';
 import 'package:promoter_kiosk/core/network/api_client.dart';
 import 'package:promoter_kiosk/core/security/token_store.dart';
 import 'package:promoter_kiosk/shared/widgets/share_image_button.dart';
+import 'package:promoter_kiosk/shared/photos/photo_compression.dart';
 import 'package:promoter_kiosk/modules/pick_and_mix/features/sales/data/offline_sales_queue.dart';
 
 const _pickerState = 'promoter_photo_picker';
@@ -355,7 +356,10 @@ class _PromoterPhotoUploadState extends State<PromoterPhotoUpload> {
             location = value;
           }),
         file.readAsBytes().then<void>((bytes) async {
-          jpeg = await compute(_normalizePhoto, bytes);
+          jpeg =
+              _punch
+                  ? await PhotoCompression.punchIn.compress(bytes)
+                  : await compute(_normalizePhoto, bytes);
         }),
       ], eagerError: true);
       final selfie = _punch && _takingSelfie;
