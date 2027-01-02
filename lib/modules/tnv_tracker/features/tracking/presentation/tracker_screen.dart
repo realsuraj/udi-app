@@ -2774,6 +2774,12 @@ class _ActivityDialogState extends State<_ActivityDialog> {
                     'One-way',
                     'FSU',
                   ], 80),
+                  const SizedBox(height: 4),
+                  choice(
+                    'channel',
+                    'Channel',
+                    options(const ['GT', 'MT', 'Ecom']),
+                  ),
                 ],
                 if (!travel && personal) ...[
                   const SizedBox(height: 12),

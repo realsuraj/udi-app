@@ -306,12 +306,27 @@ void main() {
     );
     await tester.enterText(
       find.widgetWithText(TextFormField, 'Visibility type'),
-      'Gondola',
+      'Gond',
     );
-    await tester.tap(find.text('Add display'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Gondola').last);
+    await tester.pumpAndSettle();
+    final channelField = find.widgetWithText(
+      DropdownButtonFormField<String>,
+      'Channel',
+    );
+    await tester.ensureVisible(channelField);
+    await tester.pumpAndSettle();
+    await tester.tap(channelField);
+    await tester.pumpAndSettle();
+    for (final channel in ['GT', 'MT', 'Ecom']) {
+      expect(find.text(channel), findsWidgets);
+    }
+    await tester.tap(find.text('Ecom').last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save display'));
     await tester.pumpAndSettle();
+    expect(api.saved?['channel'], 'Ecom');
     final iso = DateFormat('yyyy-MM-dd');
     expect(api.saved?['start'], iso.format(DateTime(now.year, now.month, 15)));
     expect(api.saved?['end'], iso.format(DateTime(now.year, now.month, 21)));
