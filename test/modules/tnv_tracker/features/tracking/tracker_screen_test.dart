@@ -50,6 +50,27 @@ class _Api extends ApiClient {
   Map<String, dynamic>? saved;
 
   @override
+  Future<List<Map<String, dynamic>>> storePhotos(
+    int serial, {
+    String? owner,
+  }) async => [
+    {'displaySerial': serial, 'id': 'previous', 'current': false},
+  ];
+
+  @override
+  Future<Uint8List> trackerPhoto(
+    String tracker,
+    int serial, {
+    String? owner,
+    String? id,
+  }) async {
+    expect(id, 'previous');
+    return base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    );
+  }
+
+  @override
   Future<int> saveTracker(
     String tracker,
     Map<String, dynamic> activity,
@@ -108,7 +129,8 @@ class _Api extends ApiClient {
             'brand': 'Loacker',
             'store': 'Central Store',
             'displayType': 'Gondola',
-            'hasPhoto': false,
+            'hasPhoto': true,
+            'photoExpiresAt': '2020-01-01T00:00:00Z',
           },
         },
       ],
@@ -240,6 +262,49 @@ void main() {
       expect(find.text(DateFormat('d MMM yyyy').format(end)), findsOneWidget);
     });
   }
+
+  testWidgets('store photo warning opens a dedicated replacement screen', (
+    tester,
+  ) async {
+    await _open(tester, 'ASM');
+    await tester.tap(find.text('Store'));
+    await tester.pumpAndSettle();
+    expect(find.text('Please take a new store photo.'), findsOneWidget);
+    await tester.ensureVisible(find.text('Update photo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Update photo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Update store photos'), findsOneWidget);
+    expect(find.text('Take photo'), findsOneWidget);
+    expect(find.text('Previous photo'), findsOneWidget);
+    expect(find.byTooltip('View display photo'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Save photos'),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(find.text('Outlet name'), findsNothing);
+    final api =
+        tester.element(find.text('Save photos')).read<ApiClient>() as _Api;
+    final previous = ImagePickerPlatform.instance;
+    addTearDown(() => ImagePickerPlatform.instance = previous);
+    ImagePickerPlatform.instance = _Images();
+    final choose = tester.widget<TextButton>(
+      find.widgetWithText(TextButton, 'Choose photos'),
+    );
+    await tester.runAsync(choose.onPressed! as Future<void> Function());
+    await tester.pumpAndSettle();
+    expect(find.text('Please take a new store photo.'), findsNothing);
+    await tester.tap(find.text('Save photos'));
+    await tester.pumpAndSettle();
+    expect(api.saved?['serial'], 1);
+    expect(api.saved?['store'], 'Central Store');
+    expect(DisplayPhotos.unpack(api.uploaded!), hasLength(2));
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('brand manager has a personal display editor', (tester) async {
     await _open(tester, 'BRAND_MANAGER');

@@ -123,7 +123,7 @@ class TrackerScreen extends StatefulWidget {
 
 class _TrackerScreenState extends State<TrackerScreen> {
   late TrackerData repository;
-  Timer? retryTimer;
+  Timer? retryTimer, photoTimer;
   StreamSubscription<List<ConnectivityResult>>? network;
   AppLifecycleListener? lifecycle;
   bool syncing = false;
@@ -349,6 +349,7 @@ class _TrackerScreenState extends State<TrackerScreen> {
   @override
   void dispose() {
     retryTimer?.cancel();
+    photoTimer?.cancel();
     network?.cancel();
     lifecycle?.dispose();
     search.dispose();
@@ -445,7 +446,10 @@ class _TrackerScreenState extends State<TrackerScreen> {
     });
     try {
       final result = await repository.tracker(tracker, month.year);
-      if (mounted && id == request) setState(() => data = scoped(result));
+      if (mounted && id == request) {
+        setState(() => data = scoped(result));
+        watchPhotoExpiry();
+      }
     } catch (e) {
       if (mounted && id == request) setState(() => error = e);
     }
@@ -737,8 +741,33 @@ class _TrackerScreenState extends State<TrackerScreen> {
     }
   }
 
+  void watchPhotoExpiry() {
+    photoTimer?.cancel();
+    if (travel) return;
+    final now = DateTime.now();
+    DateTime? next;
+    for (final row in rows) {
+      final expiry = _photoExpiry(row);
+      if (row['hasPhoto'] == true &&
+          expiry != null &&
+          expiry.isAfter(now) &&
+          (next == null || expiry.isBefore(next)))
+        next = expiry;
+    }
+    if (next != null)
+      photoTimer = Timer(
+        next.difference(now) + const Duration(milliseconds: 1),
+        () {
+          if (!mounted) return;
+          setState(() {});
+          watchPhotoExpiry();
+        },
+      );
+  }
+
   Future<void> open(
     Map<String, dynamic>? row, {
+    bool photosOnly = false,
     String? target,
     Map<String, dynamic>? source,
   }) async {
@@ -792,7 +821,8 @@ class _TrackerScreenState extends State<TrackerScreen> {
               month: selectedTab == 0 ? DateTime.now() : month,
               defaultZone: defaultZone,
               defaultCity: defaultCity,
-              canDelete: row != null && canDeleteRow(row),
+              photosOnly: photosOnly,
+              canDelete: !photosOnly && row != null && canDeleteRow(row),
             ),
       ),
     );
@@ -1096,10 +1126,19 @@ class _TrackerScreenState extends State<TrackerScreen> {
                     _detail(Icons.location_on_outlined, '${row['city']}'),
                     if (!personal && !isAsm)
                       _detail(Icons.person_outline, '${row['asmName']}'),
-                    if (!_currentPhotos(row))
-                      _detail(
-                        Icons.photo_camera_outlined,
-                        'New photos required',
+                  ],
+                ),
+                if (!_currentPhotos(row) && canEditRow(row, tracker))
+                  const _PhotoWarning(),
+                Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (canEditRow(row, tracker))
+                      FilledButton.icon(
+                        onPressed: () => open(row, photosOnly: true),
+                        icon: const Icon(Icons.add_a_photo_outlined, size: 18),
+                        label: const Text('Update photo'),
                       ),
                     TextButton(
                       onPressed:
@@ -2144,8 +2183,11 @@ class _DisplayPhoto extends StatefulWidget {
     required this.row,
     required this.api,
     required this.title,
+    this.large = false,
+    this.previous = false,
   });
 
+  final bool large, previous;
   final Activity row;
   final TrackerData api;
   final String title;
@@ -2155,7 +2197,7 @@ class _DisplayPhoto extends StatefulWidget {
 }
 
 class _DisplayPhotoState extends State<_DisplayPhoto> {
-  late Future<Uint8List> image;
+  late Future<Uint8List?> image;
 
   @override
   void initState() {
@@ -2163,7 +2205,16 @@ class _DisplayPhotoState extends State<_DisplayPhoto> {
     image = fetch();
   }
 
-  Future<Uint8List> fetch() => widget.api.trackerPhoto(widget.row);
+  Future<Uint8List?> fetch() async {
+    if (!widget.previous) return widget.api.trackerPhoto(widget.row);
+    final history = await widget.api.storePhotos(widget.row);
+    for (final item in history) {
+      if (item['displaySerial'] == widget.row['serial']) {
+        return widget.api.storeImage(widget.row, item);
+      }
+    }
+    return null;
+  }
 
   void showPhoto(Uint8List bytes) {
     showDialog<void>(
@@ -2217,9 +2268,9 @@ class _DisplayPhotoState extends State<_DisplayPhoto> {
     child: ColoredBox(
       color: const Color(0xFFF0F2F5),
       child: SizedBox(
-        height: 44,
-        width: 44,
-        child: FutureBuilder<Uint8List>(
+        height: widget.large ? 184 : 64,
+        width: widget.large ? double.infinity : 64,
+        child: FutureBuilder<Uint8List?>(
           future: image,
           builder: (context, snapshot) {
             if (snapshot.connectionState != ConnectionState.done)
@@ -2229,7 +2280,16 @@ class _DisplayPhotoState extends State<_DisplayPhoto> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 ),
               );
-            if (!snapshot.hasData) return unavailable();
+            if (snapshot.hasError) return unavailable();
+            if (!snapshot.hasData) {
+              return Center(
+                child: Text(
+                  widget.api.online
+                      ? 'No previous photo'
+                      : 'Connect to view the previous photo',
+                ),
+              );
+            }
             final bytes = snapshot.data!;
             return Tooltip(
               message: 'View display photo',
@@ -2237,7 +2297,7 @@ class _DisplayPhotoState extends State<_DisplayPhoto> {
                 onTap: () => showPhoto(bytes),
                 child: Image.memory(
                   bytes,
-                  fit: BoxFit.cover,
+                  fit: widget.large ? BoxFit.contain : BoxFit.cover,
                   errorBuilder: (_, _, _) => unavailable(),
                 ),
               ),
@@ -2249,13 +2309,50 @@ class _DisplayPhotoState extends State<_DisplayPhoto> {
   );
 }
 
-bool _currentPhotos(Activity row) {
-  if (row['hasPhoto'] != true) return false;
+class _PhotoWarning extends StatelessWidget {
+  const _PhotoWarning();
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: true,
+    child: Container(
+      margin: const EdgeInsets.symmetric(vertical: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xfffff3d9),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: const Row(
+        children: [
+          Icon(Icons.warning_amber_rounded, color: Color(0xff8c5000)),
+          SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Please take a new store photo.',
+              style: TextStyle(
+                color: Color(0xff754000),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+DateTime? _photoExpiry(Activity row) {
+  final expiry = DateTime.tryParse(row['photoExpiresAt']?.toString() ?? '');
+  if (expiry != null) return expiry;
   final at = DateTime.tryParse(row['photoUploadedAt']?.toString() ?? '');
   final days = row['photoExpiryDays'] as int?;
-  return at == null ||
-      days == null ||
-      DateTime.now().isBefore(at.add(Duration(days: days)));
+  return at == null || days == null ? null : at.add(Duration(days: days));
+}
+
+bool _currentPhotos(Activity row) {
+  final expiry = _photoExpiry(row);
+  return row['hasPhoto'] == true &&
+      (expiry == null || DateTime.now().isBefore(expiry));
 }
 
 void _showStorePhotos(BuildContext context, TrackerData api, Activity row) {
@@ -2359,7 +2456,9 @@ class _ActivityDialog extends StatefulWidget {
     required this.defaultZone,
     required this.defaultCity,
     required this.canDelete,
+    required this.photosOnly,
   });
+  final bool photosOnly;
   final TrackerData api;
   final String tracker, role;
   final Map<String, dynamic> data;
@@ -2737,7 +2836,7 @@ class _ActivityDialogState extends State<_ActivityDialog> {
       setState(() => error = 'Choose a city.');
       return;
     }
-    if (!travel && photos.isEmpty && !canKeepPhotos) {
+    if (!travel && photos.isEmpty && (widget.photosOnly || !canKeepPhotos)) {
       setState(() => error = 'Add at least one new store photo.');
       return;
     }
@@ -2752,14 +2851,19 @@ class _ActivityDialogState extends State<_ActivityDialog> {
     });
     try {
       await widget.api.saveTracker(widget.tracker, {
-        ...draft,
-        if (photos.isNotEmpty)
+        ...(widget.photosOnly ? widget.row! : draft),
+        if (photos.isNotEmpty) ...{
           'photoUploadedAt': DateTime.now().toUtc().toIso8601String(),
-        'createOutlet': !travel,
+          'photoExpiresAt': null,
+        },
+        'createOutlet':
+            widget.photosOnly ? widget.row!['createOutlet'] == true : !travel,
         'zoneLinkedCity':
-            widget.row == null ||
-            draft['zone'] != widget.row?['zone'] ||
-            draft['city'] != widget.row?['city'],
+            widget.photosOnly
+                ? widget.row!['zoneLinkedCity'] == true
+                : widget.row == null ||
+                    draft['zone'] != widget.row?['zone'] ||
+                    draft['city'] != widget.row?['city'],
       }, photos.isEmpty ? null : DisplayPhotos.pack(photos));
       if (mounted) Navigator.pop(context, true);
     } catch (exception) {
@@ -2832,7 +2936,9 @@ class _ActivityDialogState extends State<_ActivityDialog> {
           scrolledUnderElevation: 0,
           systemOverlayStyle: SystemUiOverlayStyle.dark,
           title: Text(
-            widget.row == null
+            widget.photosOnly
+                ? 'Update store photos'
+                : widget.row == null
                 ? (travel ? 'Plan a trip' : 'Add display')
                 : (travel ? 'Edit trip' : 'Edit display'),
           ),
@@ -2853,205 +2959,259 @@ class _ActivityDialogState extends State<_ActivityDialog> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (!travel) ...[
-                  suggestedField(
-                    'store',
-                    'Outlet name',
-                    stores.map((store) => store['name'].toString()),
-                    160,
-                  ),
-                  const SizedBox(height: 4),
-                ],
-                if (!personal && widget.role != 'ASM')
-                  choice(
-                    'asmId',
-                    'Name',
-                    [
-                      ...people.map(
-                        (p) => DropdownMenuItem<String>(
-                          value: p['id'],
-                          child: Text(p['name']),
-                        ),
-                      ),
-                      if (canEnterName)
-                        const DropdownMenuItem(
-                          value: '',
-                          child: Text('Enter name'),
-                        ),
-                    ],
-                    changed:
-                        (v) =>
-                            draft['asmName'] =
-                                v == ''
-                                    ? ''
-                                    : people.firstWhere(
-                                      (p) => p['id'] == v,
-                                    )['name'],
-                  ),
-                if (canEnterName && draft['asmId'] == '')
-                  field('asmName', 'Name', maxLength: 160),
-                if (!personal && widget.role == 'ASM')
+                if (widget.photosOnly) ...[
                   Text(
-                    'Assigned to ${draft['asmName'] ?? 'you'}',
+                    draft['store'].toString(),
                     style: const TextStyle(
-                      color: _muted,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 13,
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                const SizedBox(height: 4),
-                IndiaLocationFields(
-                  value: draft['city']?.toString() ?? '',
-                  existing: existingCities,
-                  onChanged: (value) => draft['city'] = value,
-                  zone: draft['zone']?.toString() ?? '',
-                  onZoneChanged: (value) => draft['zone'] = value,
-                  zoneStates: (widget.data['zoneStates'] as Map? ?? {}).map(
-                    (zone, states) => MapEntry(
-                      zone.toString(),
-                      (states as List).cast<String>(),
-                    ),
+                  Text(
+                    [
+                      draft['city'],
+                      draft['brand'],
+                      draft['displayType'],
+                    ].whereType<String>().join(' / '),
                   ),
-                  compact: true,
-                  allowUnchangedLocation: widget.row != null,
-                ),
-                const SizedBox(height: 4),
-                if (travel) ...[
-                  field('purpose', 'Purpose of visit', maxLength: 500),
                 ] else ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: choice(
-                          'brand',
-                          'Brand',
-                          options(masters['brands'] as List? ?? []),
-                        ),
-                      ),
-                      if (canEnterName)
-                        IconButton(
-                          tooltip: 'Add brand',
-                          onPressed: saving ? null : addBrand,
-                          icon: const Icon(
-                            Icons.add_circle_outline,
-                            color: loackerAccent,
+                  if (!travel) ...[
+                    suggestedField(
+                      'store',
+                      'Outlet name',
+                      stores.map((store) => store['name'].toString()),
+                      160,
+                    ),
+                    const SizedBox(height: 4),
+                  ],
+                  if (!personal && widget.role != 'ASM')
+                    choice(
+                      'asmId',
+                      'Name',
+                      [
+                        ...people.map(
+                          (p) => DropdownMenuItem<String>(
+                            value: p['id'],
+                            child: Text(p['name']),
                           ),
                         ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  suggestedField('displayType', 'Visibility type', [
-                    'Gondola',
-                    'Window',
-                    'One-way',
-                    'FSU',
-                  ], 80),
-                  const SizedBox(height: 4),
-                  choice(
-                    'channel',
-                    'Channel',
-                    options(const ['GT', 'MT', 'Ecom']),
-                  ),
-                ],
-                if (!travel && personal) ...[
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Schedule',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-                  ),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: dateField('start', 'Start date', 'd MMM yyyy'),
+                        if (canEnterName)
+                          const DropdownMenuItem(
+                            value: '',
+                            child: Text('Enter name'),
+                          ),
+                      ],
+                      changed:
+                          (v) =>
+                              draft['asmName'] =
+                                  v == ''
+                                      ? ''
+                                      : people.firstWhere(
+                                        (p) => p['id'] == v,
+                                      )['name'],
+                    ),
+                  if (canEnterName && draft['asmId'] == '')
+                    field('asmName', 'Name', maxLength: 160),
+                  if (!personal && widget.role == 'ASM')
+                    Text(
+                      'Assigned to ${draft['asmName'] ?? 'you'}',
+                      style: const TextStyle(
+                        color: _muted,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
                       ),
-                      const SizedBox(width: 16),
-                      Expanded(child: displayDuration()),
-                    ],
+                    ),
+                  const SizedBox(height: 4),
+                  IndiaLocationFields(
+                    value: draft['city']?.toString() ?? '',
+                    existing: existingCities,
+                    onChanged: (value) => draft['city'] = value,
+                    zone: draft['zone']?.toString() ?? '',
+                    onZoneChanged: (value) => draft['zone'] = value,
+                    zoneStates: (widget.data['zoneStates'] as Map? ?? {}).map(
+                      (zone, states) => MapEntry(
+                        zone.toString(),
+                        (states as List).cast<String>(),
+                      ),
+                    ),
+                    compact: true,
+                    allowUnchangedLocation: widget.row != null,
                   ),
-                ] else ...[
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Schedule & status',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 4),
                   if (travel) ...[
+                    field('purpose', 'Purpose of visit', maxLength: 500),
+                  ] else ...[
                     Row(
                       children: [
                         Expanded(
-                          child: dateField('start', 'Start', 'd MMM yyyy'),
+                          child: choice(
+                            'brand',
+                            'Brand',
+                            options(masters['brands'] as List? ?? []),
+                          ),
                         ),
-                        const SizedBox(width: 16),
-                        Expanded(child: dateField('end', 'End', 'd MMM yyyy')),
+                        if (canEnterName)
+                          IconButton(
+                            tooltip: 'Add brand',
+                            onPressed: saving ? null : addBrand,
+                            icon: const Icon(
+                              Icons.add_circle_outline,
+                              color: loackerAccent,
+                            ),
+                          ),
                       ],
                     ),
-                  ] else ...[
+                    const SizedBox(height: 4),
+                    suggestedField('displayType', 'Visibility type', [
+                      'Gondola',
+                      'Window',
+                      'One-way',
+                      'FSU',
+                    ], 80),
+                    const SizedBox(height: 4),
+                    choice(
+                      'channel',
+                      'Channel',
+                      options(const ['GT', 'MT', 'Ecom']),
+                    ),
+                  ],
+                  if (!travel && personal) ...[
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Schedule',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(
-                          child: dateField('start', 'Start month', 'MMM yyyy'),
+                          child: dateField('start', 'Start date', 'd MMM yyyy'),
                         ),
                         const SizedBox(width: 16),
-                        Expanded(
-                          child: DropdownButtonFormField<int>(
-                            key: ValueKey(displayMonths),
-                            initialValue: displayMonths,
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Duration',
-                              isDense: true,
-                              contentPadding: EdgeInsets.symmetric(
-                                horizontal: 4,
-                                vertical: 10,
-                              ),
-                            ),
-                            items:
-                                ({
-                                        ...List.generate(
-                                          36,
-                                          (index) => index + 1,
-                                        ),
-                                        displayMonths,
-                                      }.toList()
-                                      ..sort())
-                                    .map(
-                                      (months) => DropdownMenuItem(
-                                        value: months,
-                                        child: Text(
-                                          '$months ${months == 1 ? 'month' : 'months'}',
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                    )
-                                    .toList(),
-                            onChanged: (months) {
-                              if (months != null)
-                                setState(
-                                  () => setDisplayPeriod(
-                                    DateTime.parse(draft['start']),
-                                    months,
-                                  ),
-                                );
-                            },
-                          ),
-                        ),
+                        Expanded(child: displayDuration()),
                       ],
                     ),
-                  ],
-                  choice(
-                    'status',
-                    'Status',
-                    options(
-                      travel
-                          ? ['Planned', 'Completed', 'Cancelled']
-                          : ['Planned', 'Live', 'Completed', 'Not executed'],
+                  ] else ...[
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Schedule & status',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                  ),
+                    const SizedBox(height: 2),
+                    if (travel) ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            child: dateField('start', 'Start', 'd MMM yyyy'),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: dateField('end', 'End', 'd MMM yyyy'),
+                          ),
+                        ],
+                      ),
+                    ] else ...[
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: dateField(
+                              'start',
+                              'Start month',
+                              'MMM yyyy',
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: DropdownButtonFormField<int>(
+                              key: ValueKey(displayMonths),
+                              initialValue: displayMonths,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Duration',
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 10,
+                                ),
+                              ),
+                              items:
+                                  ({
+                                          ...List.generate(
+                                            36,
+                                            (index) => index + 1,
+                                          ),
+                                          displayMonths,
+                                        }.toList()
+                                        ..sort())
+                                      .map(
+                                        (months) => DropdownMenuItem(
+                                          value: months,
+                                          child: Text(
+                                            '$months ${months == 1 ? 'month' : 'months'}',
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      )
+                                      .toList(),
+                              onChanged: (months) {
+                                if (months != null)
+                                  setState(
+                                    () => setDisplayPeriod(
+                                      DateTime.parse(draft['start']),
+                                      months,
+                                    ),
+                                  );
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    choice(
+                      'status',
+                      'Status',
+                      options(
+                        travel
+                            ? ['Planned', 'Completed', 'Cancelled']
+                            : ['Planned', 'Live', 'Completed', 'Not executed'],
+                      ),
+                    ),
+                  ],
                 ],
                 if (!travel) ...[
                   const SizedBox(height: 16),
+                  if (widget.row != null && photos.isEmpty && !canKeepPhotos)
+                    const _PhotoWarning(),
+                  if (widget.row != null &&
+                      (widget.photosOnly ||
+                          widget.row!['hasPhoto'] == true ||
+                          widget.row!['photoUploadedAt'] != null)) ...[
+                    Text(
+                      _currentPhotos(widget.row!)
+                          ? 'Current photo'
+                          : 'Previous photo',
+                      style: const TextStyle(
+                        color: _muted,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    _DisplayPhoto(
+                      row: widget.row!,
+                      api: widget.api,
+                      title: widget.row!['store'].toString(),
+                      large: true,
+                      previous: !_currentPhotos(widget.row!),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   const Text(
                     'Store photos (required)',
                     style: TextStyle(fontWeight: FontWeight.w700),
@@ -3080,11 +3240,10 @@ class _ActivityDialogState extends State<_ActivityDialog> {
                         onPressed:
                             saving || picking ? null : () => addPhotos(true),
                         icon: const Icon(Icons.photo_camera_outlined),
-                        label: const Text('Camera'),
+                        label: const Text('Take photo'),
                       ),
                       TextButton.icon(
-                        onPressed:
-                            saving || picking ? null : choosePhotos,
+                        onPressed: saving || picking ? null : choosePhotos,
                         icon: const Icon(Icons.photo_library_outlined),
                         label: Text(
                           picking ? 'Preparing photos...' : 'Choose photos',
@@ -3145,10 +3304,17 @@ class _ActivityDialogState extends State<_ActivityDialog> {
                 backgroundColor: loackerAccent,
                 minimumSize: const Size.fromHeight(48),
               ),
-              onPressed: saving || picking ? null : save,
+              onPressed:
+                  saving || picking || (widget.photosOnly && photos.isEmpty)
+                      ? null
+                      : save,
               icon: const Icon(Icons.check),
               label: Text(
-                saving ? 'Saving…' : (travel ? 'Save trip' : 'Save display'),
+                saving
+                    ? 'Saving…'
+                    : widget.photosOnly
+                    ? 'Save photos'
+                    : (travel ? 'Save trip' : 'Save display'),
               ),
             ),
           ),
